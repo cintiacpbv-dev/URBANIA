@@ -1,4 +1,5 @@
 // Persistencia local (IndexedDB) + normalización e importación de datos.
+import { relocate } from './ubigeo.js';
 
 const DB_NAME = 'urbania-intelligence';
 const STORE = 'kv';
@@ -50,12 +51,16 @@ export function normalize(l) {
   o.operation = (o.operation || '').toLowerCase() || null;
   o.propertyType = (o.propertyType || '').toLowerCase() || null;
   o.district = (o.district || '').trim();
+  relocate(o);
   o.city = (o.city || '').trim();
   o.isDevelopment = o.isDevelopment === true || o.isDevelopment === 'true';
   o.images = Array.isArray(o.images) ? o.images : (o.images ? String(o.images).split('|') : []);
   o.history = Array.isArray(o.history) ? o.history : (o.price ? [{ t: o.scrapedAt || o.lastSeen || new Date().toISOString(), price: o.price, currency: o.currency }] : []);
   o.firstSeen = o.firstSeen || o.scrapedAt || new Date().toISOString();
   o.lastSeen = o.lastSeen || o.scrapedAt || o.firstSeen;
+  // El precio vigente siempre debe figurar al final del historial (respaldos parciales o editados).
+  const lastH = o.history[o.history.length - 1];
+  if (o.price && (!lastH || lastH.price !== o.price || (lastH.currency && o.currency && lastH.currency !== o.currency))) o.history = [...o.history, { t: o.lastSeen, price: o.price, currency: o.currency }];
   return o;
 }
 
@@ -93,16 +98,53 @@ export function mergeInto(ds, incoming, { replace = false } = {}) {
   return { added, updated, priceChanges, total: ds.listings.length };
 }
 
-/** Acepta el payload del userscript, un array, o {listings:[]} */
+/**
+ * Acepta: el respaldo JSON del capturador ({kind:'URBANIA_EXPORT', listings:[…]}), la base interna del
+ * capturador ({listings:{id:…}}), una lista de avisos, varios respaldos en un array, o un CSV exportado.
+ * Devuelve también los datos del archivo para informar qué se importó.
+ */
 export function parseImportText(text) {
-  const t = text.trim();
-  if (!t) throw new Error('Contenido vacío');
+  const t = String(text || '').replace(/^﻿/, '').trim();
+  if (!t) throw new Error('el archivo está vacío');
   if (t.startsWith('{') || t.startsWith('[')) {
-    const j = JSON.parse(t);
-    const listings = Array.isArray(j) ? j : j.listings || (j.listings && Object.values(j.listings)) || [];
-    return { listings: Array.isArray(listings) ? listings : Object.values(listings), runs: j.runs || [] };
+    let j;
+    try { j = JSON.parse(t); } catch (e) { throw new Error('el JSON no es válido o está incompleto (¿se cortó la descarga?)'); }
+    const listings = [], runs = [];
+    let meta = null;
+    const take = (obj) => {
+      if (Array.isArray(obj)) {
+        if (obj.length && obj.every((x) => x && typeof x === 'object' && 'listings' in x)) return obj.forEach(take);
+        listings.push(...obj); return;
+      }
+      if (!obj || typeof obj !== 'object') return;
+      if ('listings' in obj) {
+        const ls = obj.listings;
+        listings.push(...(Array.isArray(ls) ? ls : Object.values(ls || {})));
+        if (Array.isArray(obj.runs)) runs.push(...obj.runs);
+        if (!meta && (obj.kind || obj.version || obj.exportedAt)) meta = { kind: obj.kind, version: obj.version, exportedAt: obj.exportedAt };
+        return;
+      }
+      if ('strategy' in obj && 'cards' in obj) throw new Error('este archivo es un Diagnóstico del capturador, no un respaldo. Usa «Respaldo JSON» en el panel del capturador');
+      if (obj.id || obj.url) listings.push(obj);
+    };
+    take(j);
+    const valid = listings.filter((l) => l && (l.id != null || l.posting_id != null || l.url));
+    for (const l of valid) if (l.id == null && l.url) { const m = String(l.url).match(/-(\d{5,})\.html/); if (m) l.id = m[1]; }
+    return { listings: valid, runs, meta };
   }
-  return { listings: parseCSV(t), runs: [] };
+  const rows = parseCSV(t);
+  return { listings: rows.map(fromCsvRow), runs: [], meta: { kind: 'CSV' } };
+}
+
+// Columnas del CSV/Excel exportado por el tablero → campos internos (para reimportarlo).
+const CSV_MAP = { 'ID': 'id', 'Operación': 'operation', 'Tipo': 'propertyType', 'Título': 'title', 'Distrito': 'district', 'Provincia': 'province', 'Departamento': 'department', 'Urbanización / zona': 'neighborhood', 'Ciudad': 'city', 'Dirección': 'address', 'Precio original': 'price', 'Moneda original': 'currency', 'Área total (m²)': 'areaTotal', 'Área techada (m²)': 'areaBuilt', 'Dormitorios': 'bedrooms', 'Baños': 'bathrooms', 'Estacionamientos': 'parking', 'Antigüedad (años)': 'ageYears', 'Anunciante': 'publisher', 'Días publicado': 'postedDays', 'Latitud': 'lat', 'Longitud': 'lng', 'Primera captura': 'firstSeen', 'Última captura': 'lastSeen', 'URL': 'url' };
+function fromCsvRow(r) {
+  const o = {};
+  for (const [k, v] of Object.entries(r)) { const f = CSV_MAP[k] || k; if (v !== '' && v != null) o[f] = v; }
+  if (o.operation) o.operation = String(o.operation).toLowerCase();
+  if (o.propertyType) o.propertyType = String(o.propertyType).toLowerCase();
+  if (o.Proyecto) o.isDevelopment = o.Proyecto === 'Sí';
+  return o;
 }
 
 export function parseCSV(text) {

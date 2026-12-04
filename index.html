@@ -251,7 +251,8 @@
   <dialog id="dlgImport" class="dlg">
     <form method="dialog">
       <header class="dlg-h"><h3>Importar datos</h3><button class="btn icon ghost" value="cancel" aria-label="Cerrar"><svg class="ic"><use href="#i-x"/></svg></button></header>
-      <label class="drop" id="dropZone"><input type="file" id="fileInput" accept=".json,.csv,application/json,text/csv" hidden />Selecciona un archivo JSON o CSV, o suéltalo aquí</label>
+      <p class="muted small" style="margin:0 0 10px">Acepta el <b>respaldo JSON del capturador</b> (urbania-respaldo-….json), los JSON y CSV exportados por este tablero y varios archivos a la vez. Los avisos repetidos se combinan y conservan su historial de precios.</p>
+      <label class="drop" id="dropZone"><input type="file" id="fileInput" accept=".json,.csv,application/json,text/csv" multiple hidden />Selecciona uno o varios archivos, o suéltalos aquí</label>
       <textarea id="pasteArea" placeholder="O pega aquí el contenido JSON"></textarea>
       <label class="chk"><input type="checkbox" id="importReplace" /> Reemplazar los datos actuales en lugar de combinarlos</label>
       <div class="dlg-actions"><button class="btn" value="cancel">Cancelar</button><button class="btn primary" id="btnPasteImport" value="ok">Importar</button></div>

@@ -1,5 +1,6 @@
 // Urbania Intelligence · lógica del tablero
 import { loadDataset, saveDataset, mergeInto, parseImportText } from './store.js';
+import { relocate } from './ubigeo.js';
 import {
   state, price, ppm2, area, maint, stats, comparableMedians, groupKey, findDeals, priceMoves, valuate, topCounts,
   classify, POSITION, TIERS, FRESHNESS, SIZES, fmtMoney, fmtNum, fmtPct, rentalYield,
@@ -51,6 +52,8 @@ async function init() {
 
   ds = await loadDataset();
   if (ds.demo) { ds = { listings: [], runs: [] }; await saveDataset(ds); } // limpia restos de versiones anteriores
+  // Datos guardados antes del reconocimiento de distritos: completa provincia y corrige el distrito.
+  if (ds.listings.some((l) => !l.province)) { ds.listings.forEach(relocate); await saveDataset(ds); }
   bindUI();
   listenForCapturer();
   refreshSupabaseDot().then(() => { if (sbUser && pendingSync()) autoSync(); });
@@ -533,7 +536,7 @@ async function ingest(listings, runs = [], { replace = false, source = 'archivo'
   F.operation = null;
   render();
   location.hash = '#resumen';
-  toast(`${fmtNum(listings.length)} avisos importados y clasificados`, 4000);
+  toast(`${fmtNum(listings.length)} avisos importados (${fmtNum(r.added)} nuevos, ${fmtNum(r.updated)} actualizados) y clasificados`, 5000);
   if (source !== 'Supabase') autoSync();
 }
 
@@ -581,8 +584,30 @@ function listenForCapturer() {
   });
 }
 async function importText(text, replace) {
-  try { const { listings, runs } = parseImportText(text); await ingest(listings, runs, { replace, source: 'archivo importado' }); }
-  catch (e) { toast('No se pudo leer el archivo: ' + e.message, 5000); }
+  try { const { listings, runs, meta } = parseImportText(text); await ingest(listings, runs, { replace, source: describeSource(meta, 1) }); }
+  catch (e) { toast('No se pudo leer el archivo: ' + e.message, 7000); }
+}
+function describeSource(meta, files) {
+  const many = files > 1 ? `${files} archivos` : 'archivo';
+  if (!meta) return `${many} importado`;
+  if (meta.kind === 'CSV') return `${many} CSV`;
+  if (meta.kind === 'URBANIA_EXPORT' && files > 1) return `${files} respaldos del capturador`;
+  if (meta.kind === 'URBANIA_EXPORT' && meta.version) return `${files > 1 ? files + ' respaldos' : 'respaldo'} del capturador (v${meta.version}${meta.exportedAt ? `, ${new Date(meta.exportedAt).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''})`;
+  return `${many} JSON`;
+}
+/** Importa uno o varios archivos (respaldos del capturador, JSON o CSV) en una sola carga. */
+async function importFiles(fileList, replace) {
+  const files = [...fileList]; if (!files.length) return;
+  const all = [], runs = [], errors = [];
+  let meta = null;
+  toast(`Leyendo ${files.length > 1 ? files.length + ' archivos' : files[0].name}…`, 2500);
+  for (const f of files) {
+    try { const r = parseImportText(await f.text()); all.push(...r.listings); runs.push(...r.runs); meta = meta || r.meta; }
+    catch (e) { errors.push(`${f.name}: ${e.message}`); }
+  }
+  if (errors.length) toast('No se pudo leer ' + errors.join(' · '), 8000);
+  if (all.length) await ingest(all, runs, { replace, source: describeSource(meta, files.length - errors.length) });
+  else if (!errors.length) toast('Los archivos no contienen avisos', 5000);
 }
 
 /* ------------------------------------------------------------------ exportación */
@@ -692,13 +717,13 @@ function bindUI() {
   $('#btnImport').onclick = openImport; $('#btnImport2').onclick = openImport;
   $('#btnPullCloud').onclick = () => (SB.getConfig().url ? sbPull() : openSettings());
   $('#dropZone').onclick = () => $('#fileInput').click();
-  $('#fileInput').onchange = async (e) => { const f = e.target.files[0]; if (f) { $('#dlgImport').close(); await importText(await f.text(), $('#importReplace').checked); } e.target.value = ''; };
+  $('#fileInput').onchange = async (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) { $('#dlgImport').close(); await importFiles(fs, $('#importReplace').checked); } };
   $('#btnPasteImport').onclick = async (e) => { const t = $('#pasteArea').value; if (!t.trim()) return; e.preventDefault(); $('#dlgImport').close(); await importText(t, $('#importReplace').checked); $('#pasteArea').value = ''; };
   let depth = 0;
   addEventListener('dragenter', (e) => { if (e.dataTransfer.types.includes('Files')) { depth++; $('#dropOverlay').hidden = false; } });
   addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; $('#dropOverlay').hidden = true; } });
   addEventListener('dragover', (e) => e.preventDefault());
-  addEventListener('drop', async (e) => { e.preventDefault(); depth = 0; $('#dropOverlay').hidden = true; const f = e.dataTransfer.files[0]; if (f) await importText(await f.text(), false); });
+  addEventListener('drop', async (e) => { e.preventDefault(); depth = 0; $('#dropOverlay').hidden = true; if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files, false); });
 
   $('#btnExport').onclick = (e) => { e.stopPropagation(); const o = $('#exportWrap').classList.toggle('open'); $('#btnExport').setAttribute('aria-expanded', String(o)); };
   $$('#exportMenu [data-x]').forEach((b) => (b.onclick = () => doExport(b.dataset.x)));

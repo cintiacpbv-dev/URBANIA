@@ -54,6 +54,16 @@ Desde cualquier página de urbania.pe (también la de inicio), en **Provincia co
 - Cada aviso queda con su distrito, provincia, departamento y urbanización, aunque la tarjeta muestre primero la urbanización.
 - Si se detiene, el botón pasa a **Continuar … (N búsquedas pendientes)**.
 
+## Importar respaldos
+
+En el tablero, **Importar** (o arrastra los archivos a la ventana) acepta:
+
+- el **Respaldo JSON** descargado desde el panel del capturador (`urbania-respaldo-….json`), de cualquier versión;
+- los JSON y CSV exportados por el propio tablero;
+- **varios archivos a la vez**: los avisos repetidos se combinan y los cambios de precio quedan en el historial.
+
+Al importar respaldos antiguos se corrige el distrito con el catálogo de ubigeo (por ejemplo «Chacarilla del Estanque, Santiago de Surco» queda como distrito *Santiago de Surco* y urbanización *Chacarilla del Estanque*) y se completan provincia y departamento. Si por error se elige el archivo de Diagnóstico, el tablero lo indica.
+
 ## Tablero: base de datos y rentabilidad
 
 - **Base de datos consolidada**: todos los avisos capturados en una hoja tipo Excel. Cada encabezado tiene orden y filtro: lista de valores con buscador (como el autofiltro de Excel) para texto, y mínimo/máximo para números. Los filtros activos aparecen como etiquetas que se quitan con un clic. Se puede elegir qué columnas ver, buscar en todas a la vez y alternar entre *Todos los avisos* y *Con filtros del tablero*.
