@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Urbania Intelligence · Dashboard inmobiliario</title>
+  <meta name="description" content="Dashboard de inteligencia de mercado inmobiliario con datos capturados desde urbania.pe" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏙️</text></svg>" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="/assets/css/styles.css" />
+  <script>
+    // Aplica el tema antes de pintar para evitar parpadeo
+    document.documentElement.dataset.theme = localStorage.getItem('ui-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  </script>
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"></div>
+
+  <!-- ============ BARRA SUPERIOR ============ -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">🏙️</div>
+      <div>
+        <h1>Urbania Intelligence</h1>
+        <p id="datasetInfo">Sin datos todavía</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="seg" role="group" aria-label="Moneda">
+        <button data-cur="USD" class="on">US$</button>
+        <button data-cur="PEN">S/</button>
+      </div>
+      <label class="tc" title="Tipo de cambio PEN por USD">TC <input id="fx" type="number" step="0.01" min="1" value="3.75" /></label>
+      <button class="btn ghost" id="btnImport">⤓ Importar</button>
+      <button class="btn ghost" id="btnSupabase"><span class="dot" id="sbDot"></span> Supabase</button>
+      <button class="btn icon" id="btnTheme" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">🌓</button>
+    </div>
+  </header>
+
+  <!-- ============ ESTADO VACÍO ============ -->
+  <section id="empty" class="empty" hidden>
+    <div class="empty-card">
+      <div class="orbit-hero" aria-hidden="true"><span>🏙️</span><i></i><i></i><i></i></div>
+      <h2>Tu radar del mercado inmobiliario</h2>
+      <p>Captura avisos de <b>urbania.pe</b> con el userscript y lánzalos aquí con un clic. Obtendrás precios por m², oportunidades bajo el mercado, bajadas de precio, mapa y un valuador de comparables.</p>
+      <ol class="steps">
+        <li><b>1.</b> Instala <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> en tu navegador.</li>
+        <li><b>2.</b> <a href="/userscript/urbania-scraper.user.js" class="install">Instala el script «Urbania Intelligence»</a></li>
+        <li><b>3.</b> En urbania.pe abre una búsqueda → 🏙️ → «Todas las páginas» → <b>🚀 Lanzar al Dashboard</b>.</li>
+      </ol>
+      <div class="empty-actions">
+        <button class="btn primary" id="btnDemo">✨ Explorar con datos demo</button>
+        <button class="btn ghost" id="btnImport2">⤓ Importar JSON / CSV</button>
+      </div>
+      <p class="hint">También puedes arrastrar un archivo exportado en cualquier parte de esta página.</p>
+    </div>
+  </section>
+
+  <main id="app" hidden>
+    <div id="demoBanner" class="banner" hidden>🧪 Estás viendo <b>datos simulados de demostración</b>. Importa tus capturas reales para reemplazarlos. <button class="link" id="btnClearDemo">Borrar demo</button></div>
+
+    <!-- ============ FILTROS ============ -->
+    <section class="filters card">
+      <div class="seg" id="fOperation" role="group" aria-label="Operación">
+        <button data-v="venta">Venta</button><button data-v="alquiler">Alquiler</button><button data-v="all">Todas</button>
+      </div>
+      <select id="fType" aria-label="Tipo de inmueble"><option value="">Todos los tipos</option></select>
+      <div class="dropdown" id="fDistrictWrap">
+        <button class="dd-btn" id="fDistrictBtn">Todos los distritos ▾</button>
+        <div class="dd-menu" id="fDistrictMenu">
+          <input type="search" id="fDistrictSearch" placeholder="Buscar distrito…" />
+          <div class="dd-actions"><button class="link" data-dd="all">Todos</button><button class="link" data-dd="none">Ninguno</button></div>
+          <div id="fDistrictList" class="dd-list"></div>
+        </div>
+      </div>
+      <div class="range"><span>Precio</span><input id="fPmin" type="number" placeholder="mín" /><input id="fPmax" type="number" placeholder="máx" /></div>
+      <div class="range"><span>m²</span><input id="fAmin" type="number" placeholder="mín" /><input id="fAmax" type="number" placeholder="máx" /></div>
+      <div class="seg" id="fBeds" role="group" aria-label="Dormitorios">
+        <button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4+</button>
+      </div>
+      <input id="fText" type="search" placeholder="🔎 Buscar título, dirección, anunciante…" />
+      <button class="link" id="fReset">Limpiar</button>
+    </section>
+
+    <!-- ============ KPIs ============ -->
+    <section class="kpis" id="kpis"></section>
+
+    <!-- ============ GRÁFICOS ============ -->
+    <section class="grid">
+      <article class="card span-2">
+        <header><h3>Precio por m² mediano por distrito</h3><p>Barra = mediana · bigote = rango intercuartil (P25–P75). Clic para filtrar.</p></header>
+        <div class="chart tall"><canvas id="cDistrict"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Distribución de precio/m²</h3><p id="histNote">Avisos por tramo</p></header>
+        <div class="chart"><canvas id="cHist"></canvas></div>
+      </article>
+      <article class="card span-2">
+        <header><h3>Área vs. precio</h3><p>Cada punto es un aviso · <span class="sw sw-deal"></span> oportunidad bajo la mediana de su distrito. Clic para abrir.</p></header>
+        <div class="chart"><canvas id="cScatter"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Inventario por dormitorios</h3><p>Número de avisos</p></header>
+        <div class="chart"><canvas id="cBeds"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Tipo de inmueble</h3><p>Número de avisos</p></header>
+        <div class="chart"><canvas id="cType"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Top anunciantes</h3><p>Participación del inventario filtrado</p></header>
+        <div class="chart"><canvas id="cPublisher"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Antigüedad del aviso</h3><p>Días publicado · indicador de rotación</p></header>
+        <div class="chart"><canvas id="cAge"></canvas></div>
+      </article>
+
+      <!-- MAPA -->
+      <article class="card span-3 map-card">
+        <header><h3>Mapa de precios</h3><p id="mapNote">Color = precio/m² (más oscuro, más caro)</p></header>
+        <div id="map"></div>
+        <div class="legend-ramp" id="mapLegend"></div>
+      </article>
+
+      <!-- RANKING DISTRITOS -->
+      <article class="card span-3">
+        <header class="row"><div><h3>Ranking de distritos</h3><p>Métricas robustas (medianas) por distrito</p></div></header>
+        <div class="table-wrap"><table class="tbl" id="tDistricts"></table></div>
+      </article>
+
+      <!-- OPORTUNIDADES -->
+      <article class="card span-2">
+        <header class="row">
+          <div><h3>🎯 Oportunidades</h3><p>Precio/m² bajo la mediana de comparables (mismo distrito, operación y tipo)</p></div>
+          <label class="slider">Umbral <input type="range" id="dealThr" min="5" max="40" value="15" /> <b id="dealThrV">15%</b></label>
+        </header>
+        <div class="deals" id="deals"></div>
+      </article>
+
+      <!-- VALUADOR -->
+      <article class="card valuator">
+        <header><h3>🧮 Valuador rápido (ACM)</h3><p>Estimación por comparables del inventario capturado</p></header>
+        <form id="valForm">
+          <label>Distrito<select id="vDistrict"></select></label>
+          <label>Tipo<select id="vType"></select></label>
+          <div class="two"><label>Área m²<input id="vArea" type="number" min="10" value="90" /></label><label>Dormitorios<input id="vBeds" type="number" min="0" value="2" /></label></div>
+          <button class="btn primary" type="submit">Calcular valor</button>
+        </form>
+        <div id="valOut" class="val-out"></div>
+      </article>
+
+      <!-- BAJADAS DE PRECIO -->
+      <article class="card span-3" id="dropsCard">
+        <header><h3>💸 Movimientos de precio</h3><p>Avisos cuyo precio cambió entre capturas (necesita al menos dos capturas en fechas distintas)</p></header>
+        <div class="table-wrap"><table class="tbl" id="tDrops"></table></div>
+      </article>
+
+      <!-- TABLA -->
+      <article class="card span-3">
+        <header class="row">
+          <div><h3>Inventario</h3><p id="tblInfo"></p></div>
+          <div class="row-actions">
+            <button class="btn ghost sm" id="btnCompare" disabled>⚖️ Comparar (0)</button>
+          </div>
+        </header>
+        <div class="table-wrap"><table class="tbl" id="tListings"></table></div>
+        <div class="pager" id="pager"></div>
+      </article>
+    </section>
+    <footer class="foot">Urbania Intelligence · datos capturados por ti desde urbania.pe para análisis profesional. Verifica siempre la información con el aviso original.</footer>
+  </main>
+
+  <!-- ============ ORBE DE EXPORTACIÓN ============ -->
+  <div class="export-orb" id="exportOrb" hidden>
+    <div class="orb-menu" id="orbMenu" role="menu">
+      <button data-x="xlsx" role="menuitem" style="--i:0"><span>📊</span><em>Excel</em></button>
+      <button data-x="csv" role="menuitem" style="--i:1"><span>📄</span><em>CSV</em></button>
+      <button data-x="json" role="menuitem" style="--i:2"><span>🧬</span><em>JSON</em></button>
+      <button data-x="pdf" role="menuitem" style="--i:3"><span>🖨️</span><em>Reporte PDF</em></button>
+      <button data-x="png" role="menuitem" style="--i:4"><span>🖼️</span><em>Gráficos PNG</em></button>
+      <button data-x="wa" role="menuitem" style="--i:5"><span>💬</span><em>Resumen WhatsApp</em></button>
+      <button data-x="supabase" role="menuitem" style="--i:6"><span>☁️</span><em>Subir a Supabase</em></button>
+    </div>
+    <button class="orb" id="orbBtn" aria-haspopup="menu" aria-expanded="false" title="Exportar">
+      <span class="orb-core">⇪</span>
+      <span class="orb-ring r1"></span><span class="orb-ring r2"></span>
+      <span class="sat s1"></span><span class="sat s2"></span><span class="sat s3"></span>
+      <span class="orb-label">Exportar</span>
+    </button>
+  </div>
+  <canvas id="confetti" aria-hidden="true"></canvas>
+
+  <!-- ============ MODALES ============ -->
+  <dialog id="dlgImport" class="dlg">
+    <form method="dialog">
+      <h3>Importar datos</h3>
+      <p>Arrastra un archivo <b>.json</b> (exportado por el userscript) o <b>.csv</b>, o pega el JSON copiado.</p>
+      <label class="drop" id="dropZone"><input type="file" id="fileInput" accept=".json,.csv,application/json,text/csv" hidden /> <span>📂 Elegir archivo o soltarlo aquí</span></label>
+      <textarea id="pasteArea" placeholder="…o pega aquí el JSON"></textarea>
+      <label class="chk"><input type="checkbox" id="importReplace" /> Reemplazar los datos actuales (si no, se combinan y se registra el historial de precios)</label>
+      <div class="dlg-actions"><button class="btn ghost" value="cancel">Cancelar</button><button class="btn primary" id="btnPasteImport" value="ok">Importar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgSupabase" class="dlg">
+    <form method="dialog" id="sbForm">
+      <h3>☁️ Conectar Supabase</h3>
+      <p>Ejecuta primero <code>supabase/schema.sql</code> en tu proyecto. Las credenciales se guardan solo en este navegador.</p>
+      <label>URL del proyecto<input id="sbUrl" type="url" placeholder="https://xxxx.supabase.co" /></label>
+      <label>Anon public key<input id="sbKey" type="password" placeholder="eyJhbGciOi…" /></label>
+      <label>Tu email (te llegará un enlace mágico para iniciar sesión)<input id="sbEmail" type="email" placeholder="agente@inmobiliaria.pe" /></label>
+      <div id="sbStatus" class="sb-status"></div>
+      <div class="dlg-actions wrap">
+        <button class="btn ghost" value="cancel">Cerrar</button>
+        <button class="btn ghost" type="button" id="sbLogin">Enviar enlace</button>
+        <button class="btn ghost" type="button" id="sbPull">⤓ Descargar</button>
+        <button class="btn primary" type="button" id="sbPush">⇪ Sincronizar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgCompare" class="dlg wide">
+    <form method="dialog"><h3>⚖️ Comparador</h3><div id="compareBody" class="table-wrap"></div><div class="dlg-actions"><button class="btn ghost" value="cancel">Cerrar</button></div></form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="dropOverlay" class="drop-overlay" hidden><div>📥 Suelta para importar</div></div>
+
+  <!-- Librerías -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>
