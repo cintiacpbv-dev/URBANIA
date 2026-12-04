@@ -43,14 +43,22 @@ En urbania.pe, abre una búsqueda (por ejemplo *departamentos en venta en Mirafl
 | Botón | Qué hace |
 |---|---|
 | 🔍 **Esta página** | Captura los avisos visibles |
-| ⚡ **Todas las páginas** | Recorre la paginación descargando cada página (rápido, con pausas configurables) |
+| ⚡ **Todas las páginas** | Recorre **todas** las páginas de la búsqueda, sin límite. Reintenta solo ante bloqueos temporales (429/403/5xx), muestra el tiempo restante y, si se corta o lo detienes, **reanuda** desde la última página |
 | 🧭 **Modo navegación** | Recorre las páginas navegando en la pestaña. Úsalo si el modo rápido no trae avisos |
-| 📍 **Enriquecer fichas** | Abre cada ficha para obtener coordenadas (para el mapa), antigüedad, descripción completa y visualizaciones |
+| 📍 **Enriquecer fichas** | Abre **todas** las fichas pendientes para obtener coordenadas (para el mapa), antigüedad, amenities, descripción completa y visualizaciones. Guarda por lotes y reintenta las que fallen |
+| ➕ **Añadir a cola** / ▶️ **Procesar cola** | Junta varias búsquedas (por ejemplo una por distrito, operación o rango de precio) y las captura todas seguidas, completas |
 | 🚀 **Lanzar al Dashboard** | Abre tu dashboard y le transfiere todos los datos (con confirmación de recepción) |
 | 📄 CSV · 🧬 JSON · 📋 Copiar | Exportación directa sin pasar por el dashboard |
 | 🧪 **Diagnóstico** | Descarga un informe técnico de la página (selectores detectados y HTML de muestra) para ajustar el scraper si urbania cambia su diseño |
 
 **Extras en la página de urbania:** cada aviso muestra un badge con su **precio/m²** y su diferencia frente a la mediana del distrito, y marca 💸 cuando el precio bajó desde la captura anterior.
+
+### Capturar absolutamente todo
+
+- **Sin límites por defecto:** «Máx. páginas» y «Fichas/tanda» valen `0` (= sin límite) en ⚙️ Ajustes. Si tenías guardados los antiguos topes (30 páginas / 40 fichas), el script los elimina solo al actualizarse.
+- **Apertura automática de fichas:** activa en ⚙️ Ajustes «Abrir todas las fichas al terminar cada captura» y cada aviso queda con todos sus datos sin pasos extra.
+- **Si urbania limita la paginación** de una búsqueda muy grande, el panel te avisa cuando lo capturado queda por debajo del total anunciado. En ese caso divide la búsqueda (por distrito, tipo o rango de precio), añade cada parte con ➕ y pulsa ▶️ **Procesar cola**. Los avisos repetidos se combinan solos.
+- **Duración orientativa:** con la pausa por defecto (1,2 s), unas 50 páginas por minuto. La apertura de fichas va a una ficha por pausa (unas 1.000 fichas en ~25 min). Puedes seguir usando otras pestañas mientras tanto.
 
 Los datos se acumulan en Tampermonkey. Si capturas la misma búsqueda en días distintos, se construye el **historial de precios** de cada aviso.
 
@@ -86,5 +94,5 @@ Cada usuario solo ve sus datos gracias a Row Level Security. Un trigger registra
 ## Notas
 
 - El scraper usa varias estrategias en cascada: el JSON embebido de la página, los atributos `data-qa` de las tarjetas y una heurística genérica. Si urbania cambia su HTML y algo deja de capturarse, ejecuta **🧪 Diagnóstico** y usa ese archivo para ajustar los selectores.
-- Respeta los términos de uso de urbania.pe. Mantén pausas razonables entre páginas (por defecto 1,5 s) y usa los datos para tu análisis profesional.
+- Respeta los términos de uso de urbania.pe. Mantén pausas razonables entre páginas (por defecto 1,2 s) y usa los datos para tu análisis profesional.
 - Los precios publicados son precios de oferta, no de cierre. Verifica siempre con el aviso original.

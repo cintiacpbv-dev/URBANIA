@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urbania Intelligence · Scraper para agentes inmobiliarios
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      1.0.0
+// @version      1.1.0
 // @description  Captura inmuebles, precios, áreas, ubicación y métricas de urbania.pe y los envía a tu dashboard (Vercel / Supabase).
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
@@ -22,21 +22,28 @@
   /* =========================================================================
    * 0. CONFIGURACIÓN
    * ========================================================================= */
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const DB_KEY = 'ui_db_v1';
   const CFG_KEY = 'ui_cfg_v1';
   const CRAWL_KEY = 'ui_crawl_v1';
 
   const DEFAULT_CFG = {
     dashboardUrl: 'https://urbania-dashboard.vercel.app', // cámbialo tras desplegar en Vercel
-    maxPages: 30,          // páginas máximas a recorrer en "capturar todo"
-    delayMs: 1500,         // pausa entre páginas (sé amable con el servidor)
-    detailLimit: 40,       // máximo de fichas a enriquecer por tanda
+    maxPages: 0,           // 0 = sin límite: recorre TODAS las páginas de la búsqueda
+    delayMs: 1200,         // pausa entre páginas (sé amable con el servidor)
+    detailLimit: 0,        // 0 = todas las fichas pendientes
+    autoEnrich: false,     // abrir las fichas automáticamente al terminar una captura
     showBadges: true,      // insertar badges de precio/m² sobre cada aviso
   };
 
   const cfg = Object.assign({}, DEFAULT_CFG, GM_getValue(CFG_KEY, {}));
   const saveCfg = () => GM_setValue(CFG_KEY, cfg);
+  // Migración v1 → v2: se eliminan los antiguos topes por defecto (30 páginas / 40 fichas)
+  if ((cfg.cfgVersion || 1) < 2) {
+    if (cfg.maxPages === 30) cfg.maxPages = 0;
+    if (cfg.detailLimit === 40) cfg.detailLimit = 0;
+    cfg.cfgVersion = 2; saveCfg();
+  }
 
   /* =========================================================================
    * 1. UTILIDADES
@@ -557,52 +564,154 @@
     return u.href;
   }
 
-  async function fetchDoc(url) {
-    const res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'text/html' } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const html = await res.text();
-    return { doc: new DOMParser().parseFromString(html, 'text/html'), html };
+  /** Descarga con reintentos y espera progresiva ante bloqueos temporales (429/403/5xx/red). */
+  async function fetchDoc(url, tries = 4) {
+    let wait = Math.max(3000, cfg.delayMs * 3);
+    for (let i = 1; ; i++) {
+      try {
+        const res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'text/html' } });
+        if (res.status === 404) throw Object.assign(new Error('HTTP 404'), { fatal: true });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const html = await res.text();
+        if (/<title>\s*(Just a moment|Attention Required)/i.test(html)) throw new Error('verificación de Cloudflare');
+        return { doc: new DOMParser().parseFromString(html, 'text/html'), html };
+      } catch (e) {
+        if (e.fatal || i >= tries || abortFlag) throw e;
+        ui.toast(`⏳ ${e.message}: reintento ${i}/${tries - 1} en ${Math.round(wait / 1000)} s`, 'warn');
+        await sleep(wait);
+        wait *= 2;
+      }
+    }
   }
 
   let abortFlag = false;
+  let busy = false;
+  const RESUME_KEY = 'ui_resume_v1';
+  const QUEUE_KEY = 'ui_queue_v1';
+  const pageLimit = () => (cfg.maxPages > 0 ? cfg.maxPages : Infinity);
+  const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? '<1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 
-  async function scrapeAllPagesFetch() {
+  /**
+   * Recorre TODAS las páginas de una búsqueda (sin tope si maxPages = 0).
+   * Guarda el progreso tras cada página para poder reanudar si se corta.
+   */
+  async function captureSearch(startUrl, opts = {}) {
     abortFlag = false;
-    let url = location.href, page = 1, totalNew = 0, emptyStreak = 0;
+    const t0 = Date.now();
+    let url, page, doc, added = 0, emptyStreak = 0;
     const seen = new Set();
-    const first = scrapeDocument(document, url);
-    first.listings.forEach((l) => seen.add(l.id));
-    let r = upsert(first.listings); totalNew += r.added;
-    ui.progress(`Página 1 · ${first.listings.length} avisos`, 1 / cfg.maxPages);
-    let currentDoc = document;
-    while (page < cfg.maxPages && !abortFlag) {
-      const nxt = nextPageUrl(currentDoc, url, page + 1);
+    const resume = opts.resume;
+    if (resume) {
+      ({ page } = resume); url = resume.url; added = resume.added || 0;
+      ui.progress(`Reanudando en la página ${page + 1}…`, 0);
+      doc = (await fetchDoc(url)).doc;
+    } else if (startUrl === location.href) {
+      url = startUrl; page = 1; doc = document;
+    } else {
+      url = startUrl; page = 1; doc = (await fetchDoc(startUrl)).doc;
+    }
+    if (!resume) {
+      const first = scrapeDocument(doc, url);
+      first.listings.forEach((l) => seen.add(l.id));
+      added += upsert(first.listings).added;
+    }
+    const total = readTotal(doc);
+    const perPage = Math.max(1, findCards(doc).cards.length || 20);
+    const estPages = total ? Math.ceil(total / perPage) : null;
+    const label = opts.label ? `${opts.label} · ` : '';
+    const report = () => {
+      const avg = (Date.now() - t0) / Math.max(1, page - (resume ? resume.page : 0));
+      const goal = Math.min(pageLimit(), estPages || Infinity);
+      const eta = Number.isFinite(goal) ? ` · faltan ~${fmtDur(avg * (goal - page))}` : '';
+      ui.refresh();
+      ui.progress(`${label}Página ${page}${estPages ? '/' + Math.min(estPages, pageLimit()) : ''} · ${seen.size} avisos${total ? ' de ~' + total.toLocaleString('es-PE') : ''}${eta}`, Number.isFinite(goal) ? page / goal : 0.5);
+    };
+    report();
+    while (page < pageLimit() && !abortFlag) {
+      const nxt = nextPageUrl(doc, url, page + 1);
       if (!nxt || nxt === url) break;
       await sleep(jitter(cfg.delayMs));
       let res;
-      try { res = await fetchDoc(nxt); } catch (e) { if (!/HTTP 404/.test(e.message)) ui.toast(`Error en página ${page + 1}: ${e.message}`, 'warn'); break; }
-      const { listings } = scrapeDocument(res.doc, nxt);
-      const fresh = listings.filter((l) => !seen.has(l.id));
-      if (!listings.length) {
-        if (page === 1) { ui.toast('Las páginas descargadas no traen avisos (render dinámico). Usa el «Modo navegación».', 'warn'); }
+      try { res = await fetchDoc(nxt); }
+      catch (e) {
+        if (!e.fatal) ui.toast(`⚠️ Se detuvo en la página ${page + 1} (${e.message}). Pulsa «Todas las páginas» para reanudar.`, 'warn');
+        else GM_deleteValue(RESUME_KEY);
         break;
       }
-      if (!fresh.length) { if (++emptyStreak >= 2) break; } else emptyStreak = 0;
+      const { listings } = scrapeDocument(res.doc, nxt);
+      if (!listings.length) {
+        if (page === 1) ui.toast('Las páginas descargadas no traen avisos (render dinámico). Usa el «Modo navegación».', 'warn');
+        GM_deleteValue(RESUME_KEY);
+        break;
+      }
+      const fresh = listings.filter((l) => !seen.has(l.id));
+      if (!fresh.length) { if (++emptyStreak >= 2) { GM_deleteValue(RESUME_KEY); break; } } else emptyStreak = 0;
       fresh.forEach((l) => seen.add(l.id));
-      r = upsert(listings); totalNew += r.added;
-      page++; url = nxt; currentDoc = res.doc;
-      ui.progress(`Página ${page} · ${seen.size} avisos únicos`, page / cfg.maxPages);
+      added += upsert(listings).added;
+      page++; url = nxt; doc = res.doc;
+      GM_setValue(RESUME_KEY, { startUrl: opts.startKey || startUrl, url, page, added, at: nowISO() });
+      report();
     }
-    logRun({ type: 'fetch-all', pages: page, found: seen.size, added: totalNew, url: location.href });
-    ui.progress(null);
-    ui.toast(`✅ ${seen.size} avisos en ${page} páginas · ${totalNew} nuevos`, 'ok');
-    injectBadges(true);
+    if (!abortFlag) GM_deleteValue(RESUME_KEY);
+    logRun({ type: 'fetch-all', pages: page, found: seen.size, added, url: startUrl, total });
+    return { pages: page, found: seen.size, added, total, aborted: abortFlag };
+  }
+
+  async function runExclusive(fn) {
+    if (busy) return ui.toast('Ya hay una captura en curso. Pulsa «Detener» si quieres cancelarla.', 'warn');
+    busy = true;
+    try { return await fn(); } finally { busy = false; ui.progress(null); injectBadges(true); ui.refresh(); }
+  }
+
+  function scrapeAllPagesFetch() {
+    return runExclusive(async () => {
+      const resume = GM_getValue(RESUME_KEY, null);
+      let r;
+      if (resume && resume.startUrl === location.href && confirm(`Hay una captura sin terminar de esta búsqueda (página ${resume.page}). ¿Reanudar desde ahí?\n\nCancelar = empezar de cero.`)) {
+        r = await captureSearch(location.href, { resume });
+      } else {
+        GM_deleteValue(RESUME_KEY);
+        r = await captureSearch(location.href);
+      }
+      ui.toast(`✅ ${r.found.toLocaleString('es-PE')} avisos en ${r.pages} páginas · ${r.added} nuevos${r.total && r.found < r.total * 0.9 ? ` · el sitio anuncia ${r.total.toLocaleString('es-PE')}: usa la cola dividiendo por distrito o rango de precio` : ''}`, 'ok');
+      if (cfg.autoEnrich && !r.aborted) await enrichLoop();
+    });
+  }
+
+  /* Cola de búsquedas: para cubrir el 100 % cuando el sitio limita la paginación. */
+  function queueAdd() {
+    const q = GM_getValue(QUEUE_KEY, []);
+    if (q.some((x) => x.url === location.href)) return ui.toast('Esta búsqueda ya está en la cola', 'warn');
+    q.push({ url: location.href, title: clean(document.title).slice(0, 80), total: readTotal(document), done: false });
+    GM_setValue(QUEUE_KEY, q);
+    ui.toast(`➕ Añadida a la cola (${q.length} búsquedas). Ve a otra búsqueda y añádela, o pulsa «Procesar cola».`, 'ok');
     ui.refresh();
   }
+  function queueRun() {
+    return runExclusive(async () => {
+      const q = GM_getValue(QUEUE_KEY, []);
+      const pending = q.filter((x) => !x.done);
+      if (!pending.length) return ui.toast('La cola está vacía o ya fue procesada. Añade búsquedas con «➕ Añadir a cola».', 'warn');
+      let found = 0, added = 0, i = 0;
+      for (const item of pending) {
+        if (abortFlag) break;
+        i++;
+        try {
+          const r = await captureSearch(item.url, { label: `Búsqueda ${i}/${pending.length}`, startKey: item.url });
+          found += r.found; added += r.added;
+          if (!r.aborted) { item.done = true; item.found = r.found; item.at = nowISO(); GM_setValue(QUEUE_KEY, q); }
+        } catch (e) { ui.toast(`⚠️ Búsqueda ${i}: ${e.message}`, 'warn'); }
+        await sleep(jitter(cfg.delayMs));
+      }
+      ui.toast(`✅ Cola procesada: ${found.toLocaleString('es-PE')} avisos · ${added} nuevos`, 'ok');
+      if (cfg.autoEnrich && !abortFlag) await enrichLoop();
+    });
+  }
+  function queueClear() { GM_setValue(QUEUE_KEY, []); ui.refresh(); ui.toast('Cola vaciada', 'ok'); }
 
   /* Modo navegación: recorre las páginas cargándolas en la pestaña (más robusto). */
   function startCrawl() {
-    GM_setValue(CRAWL_KEY, { active: true, page: 1, maxPages: cfg.maxPages, startUrl: location.href, found: 0, added: 0 });
+    GM_setValue(CRAWL_KEY, { active: true, page: 1, maxPages: cfg.maxPages > 0 ? cfg.maxPages : 0, startUrl: location.href, found: 0, added: 0 });
     crawlStep();
   }
   function stopCrawl(msg) {
@@ -621,8 +730,9 @@
     const { listings } = scrapeDocument(document, location.href);
     const r = upsert(listings);
     st.found += listings.length; st.added += r.added;
-    ui.progress(`Modo navegación · página ${st.page} · ${st.found} avisos`, st.page / st.maxPages, true);
-    if (!listings.length || st.page >= st.maxPages) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`✅ Recorrido terminado: ${st.found} avisos, ${st.added} nuevos`); }
+    const lim = st.maxPages > 0 ? st.maxPages : Infinity;
+    ui.progress(`Modo navegación · página ${st.page} · ${st.found} avisos`, Number.isFinite(lim) ? st.page / lim : 0.5);
+    if (!listings.length || st.page >= lim) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`✅ Recorrido terminado: ${st.found} avisos, ${st.added} nuevos`); }
     const nxt = nextPageUrl(document, location.href, st.page + 1);
     if (!nxt || nxt === location.href) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`✅ Última página alcanzada: ${st.found} avisos`); }
     st.page++;
@@ -645,28 +755,43 @@
     window.scrollTo(0, 0);
   }
 
-  async function enrichDetails() {
+  /** Abre la ficha de cada aviso pendiente (todas si detailLimit = 0). Guarda por lotes y se puede reanudar. */
+  async function enrichLoop() {
     abortFlag = false;
     const db = loadDB();
-    const todo = Object.values(db.listings).filter((l) => l.url && !l.detailScrapedAt).slice(0, cfg.detailLimit);
+    let todo = Object.values(db.listings).filter((l) => l.url && (!l.detailScrapedAt || (l.detailError && (l.detailTries || 0) < 3)));
+    if (cfg.detailLimit > 0) todo = todo.slice(0, cfg.detailLimit);
     if (!todo.length) return ui.toast('Todas las fichas ya están enriquecidas 🎉', 'ok');
-    let i = 0, geo = 0;
+    const t0 = Date.now();
+    let i = 0, geo = 0, errors = 0;
+    const pending = {};
+    const flush = () => {
+      const fresh = loadDB();
+      for (const [id, patch] of Object.entries(pending)) if (fresh.listings[id]) fresh.listings[id] = { ...fresh.listings[id], ...patch };
+      saveDB(fresh);
+      for (const k of Object.keys(pending)) delete pending[k];
+    };
     for (const l of todo) {
       if (abortFlag) break;
       i++;
-      ui.progress(`Ficha ${i}/${todo.length} · ${geo} con coordenadas`, i / todo.length);
+      const eta = fmtDur(((Date.now() - t0) / i) * (todo.length - i));
+      ui.progress(`Ficha ${i.toLocaleString('es-PE')}/${todo.length.toLocaleString('es-PE')} · ${geo} con coordenadas · faltan ~${eta}`, i / todo.length);
       try {
-        const { doc, html } = await fetchDoc(l.url);
+        const { doc, html } = await fetchDoc(l.url, 3);
         const d = scrapeDetail(doc, html);
         if (d.lat) geo++;
-        patchListing(l.id, d);
-      } catch (e) { patchListing(l.id, { detailScrapedAt: nowISO(), detailError: e.message }); }
+        pending[l.id] = { ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null && v !== '')), detailError: null };
+      } catch (e) {
+        errors++;
+        pending[l.id] = { detailScrapedAt: nowISO(), detailError: e.message, detailTries: (l.detailTries || 0) + 1 };
+      }
+      if (i % 10 === 0) { flush(); ui.refresh(); }
       await sleep(jitter(cfg.delayMs));
     }
-    ui.progress(null);
-    ui.toast(`📍 ${i} fichas enriquecidas · ${geo} con coordenadas`, 'ok');
-    ui.refresh();
+    flush();
+    ui.toast(`📍 ${i.toLocaleString('es-PE')} fichas enriquecidas · ${geo} con coordenadas${errors ? ` · ${errors} con error (se reintentarán)` : ''}`, 'ok');
   }
+  const enrichDetails = () => runExclusive(enrichLoop);
 
   /* =========================================================================
    * 7. EXPORTACIÓN Y ENVÍO AL DASHBOARD
@@ -833,6 +958,9 @@
   .cfg .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
   .cfg .chk{display:flex;gap:6px;align-items:center;color:#b9c3da;font-size:12px;margin-top:8px}
   .cfg .save{margin-top:10px;width:100%;background:#257de0;border:0;color:#fff;border-radius:10px;padding:9px;font-weight:700;cursor:pointer}
+  .note{font-size:11px;color:#8d98b3;margin:6px 0 0}
+  .qcount{background:#257de0;color:#fff;border-radius:99px;padding:1px 7px;margin-left:4px;letter-spacing:0}
+  .qcount:empty{display:none}
   .foot{margin-top:12px;font-size:10.5px;color:#64708c;text-align:center}
   .foot a{color:#84b9f3}
 </style>
@@ -858,6 +986,12 @@
       <button class="act" data-a="crawl">🧭 Modo navegación</button>
       <button class="act" data-a="detail">📍 Enriquecer fichas</button>
     </div>
+    <div class="sec">Cola de búsquedas <span class="qcount" data-k="queue"></span></div>
+    <div class="grid">
+      <button class="act" data-a="qadd">➕ Añadir a cola</button>
+      <button class="act" data-a="qrun">▶️ Procesar cola</button>
+      <button class="act full" data-a="qclear">🧹 Vaciar cola</button>
+    </div>
     <div class="sec">Exportar y herramientas</div>
     <div class="grid">
       <button class="act" data-a="csv">📄 CSV (Excel)</button>
@@ -871,10 +1005,12 @@
       <label>URL de tu dashboard (Vercel)</label>
       <input type="text" data-c="dashboardUrl" placeholder="https://tu-proyecto.vercel.app">
       <div class="row">
-        <div><label>Máx. páginas</label><input type="number" data-c="maxPages" min="1" max="500"></div>
+        <div><label>Máx. páginas</label><input type="number" data-c="maxPages" min="0"></div>
         <div><label>Pausa (ms)</label><input type="number" data-c="delayMs" min="300" step="100"></div>
-        <div><label>Fichas/tanda</label><input type="number" data-c="detailLimit" min="1" max="500"></div>
+        <div><label>Fichas/tanda</label><input type="number" data-c="detailLimit" min="0"></div>
       </div>
+      <p class="note">0 = sin límite (recomendado). Con «Máx. páginas» en 0 se recorren todas las páginas de la búsqueda.</p>
+      <label class="chk"><input type="checkbox" data-c="autoEnrich"> Abrir todas las fichas al terminar cada captura (coordenadas, antigüedad, amenities)</label>
       <label class="chk"><input type="checkbox" data-c="showBadges"> Mostrar badges de precio/m² en los avisos</label>
       <button class="save">Guardar ajustes</button>
     </div>
@@ -896,7 +1032,7 @@
 
     q('.fab').onclick = () => { wrap.classList.add('open'); refresh(); };
     q('.x').onclick = () => wrap.classList.remove('open');
-    q('.stop').onclick = () => { abortFlag = true; if (GM_getValue(CRAWL_KEY, null)) stopCrawl('⏹️ Recorrido detenido'); };
+    q('.stop').onclick = () => { abortFlag = true; toast('⏹️ Deteniendo… el progreso queda guardado para reanudar', 'ok'); if (GM_getValue(CRAWL_KEY, null)) stopCrawl('⏹️ Recorrido detenido'); };
 
     for (const inp of root.querySelectorAll('[data-c]')) {
       const k = inp.getAttribute('data-c');
@@ -905,8 +1041,9 @@
     q('.save').onclick = () => {
       for (const inp of root.querySelectorAll('[data-c]')) {
         const k = inp.getAttribute('data-c');
-        cfg[k] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? +inp.value : inp.value.trim().replace(/\/+$/, '');
+        cfg[k] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? Math.max(0, +inp.value || 0) : inp.value.trim().replace(/\/+$/, '');
       }
+      cfg.delayMs = Math.max(300, cfg.delayMs || 1200);
       try { new URL(cfg.dashboardUrl); } catch { return toast('La URL del dashboard no es válida', 'warn'); }
       saveCfg(); toast('Ajustes guardados', 'ok'); q('.cfg').classList.remove('on');
     };
@@ -922,7 +1059,10 @@
         injectBadges(true); refresh();
       },
       all: () => scrapeAllPagesFetch(),
-      crawl: () => { if (confirm(`Se recorrerán hasta ${cfg.maxPages} páginas navegando en esta pestaña. ¿Continuar?`)) startCrawl(); },
+      crawl: () => { if (confirm(`Se recorrerán ${cfg.maxPages > 0 ? 'hasta ' + cfg.maxPages : 'TODAS las'} páginas navegando en esta pestaña. ¿Continuar?`)) startCrawl(); },
+      qadd: () => queueAdd(),
+      qrun: () => queueRun(),
+      qclear: () => { if (confirm('¿Vaciar la cola de búsquedas?')) queueClear(); },
       detail: () => enrichDetails(),
       send: () => sendToDashboard(),
       csv: () => download(`urbania-${stamp()}.csv`, toCSV(allListings()), 'text/csv;charset=utf-8'),
@@ -965,6 +1105,9 @@
       set('ppm', fmt(median(all.filter((l) => l.currency === 'PEN').map(ppm2))));
       set('ppmu', fmt(median(all.filter((l) => l.currency === 'USD').map(ppm2))));
       set('geo', all.filter((l) => l.lat).length);
+      const queue = GM_getValue(QUEUE_KEY, []);
+      const qp = queue.filter((x) => !x.done).length;
+      set('queue', queue.length ? `${qp} pendiente${qp === 1 ? '' : 's'} / ${queue.length}` : '');
       q('.fab .cnt').textContent = all.length > 999 ? '999+' : all.length;
     }
     return { toast, progress, refresh, launch };
