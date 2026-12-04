@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Urbania Intelligence · Scraper para agentes inmobiliarios
+// @name         Urbania Intelligence · Capturador
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      1.1.0
-// @description  Captura inmuebles, precios, áreas, ubicación y métricas de urbania.pe y los envía a tu dashboard (Vercel / Supabase).
+// @version      2.0.0
+// @description  Captura todos los avisos de una búsqueda de urbania.pe (precios, áreas, ubicación, anunciante) y los envía clasificados al tablero de Urbania Intelligence.
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
 // @match        https://www.urbania.pe/*
@@ -11,7 +11,11 @@
 // @grant        GM_getValue
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
-// @grant        GM_setClipboard
+// @grant        GM_xmlhttpRequest
+// @connect      vercel.app
+// @connect      *
+// @downloadURL  https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js
+// @updateURL    https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -22,13 +26,13 @@
   /* =========================================================================
    * 0. CONFIGURACIÓN
    * ========================================================================= */
-  const VERSION = '1.1.0';
+  const VERSION = '2.0.0';
   const DB_KEY = 'ui_db_v1';
   const CFG_KEY = 'ui_cfg_v1';
   const CRAWL_KEY = 'ui_crawl_v1';
 
   const DEFAULT_CFG = {
-    dashboardUrl: 'https://urbania-dashboard.vercel.app', // cámbialo tras desplegar en Vercel
+    dashboardUrl: 'https://urbaniaprueba.vercel.app', // tablero desplegado en Vercel
     maxPages: 0,           // 0 = sin límite: recorre TODAS las páginas de la búsqueda
     delayMs: 1200,         // pausa entre páginas (sé amable con el servidor)
     detailLimit: 0,        // 0 = todas las fichas pendientes
@@ -43,6 +47,11 @@
     if (cfg.maxPages === 30) cfg.maxPages = 0;
     if (cfg.detailLimit === 40) cfg.detailLimit = 0;
     cfg.cfgVersion = 2; saveCfg();
+  }
+  // Migración v2 → v3: reemplaza la URL de ejemplo por el tablero desplegado
+  if (cfg.cfgVersion < 3) {
+    if (!cfg.dashboardUrl || /urbania-dashboard\.vercel\.app/.test(cfg.dashboardUrl)) cfg.dashboardUrl = DEFAULT_CFG.dashboardUrl;
+    cfg.cfgVersion = 3; saveCfg();
   }
 
   /* =========================================================================
@@ -386,7 +395,8 @@
     const highlight = card.getAttribute('data-qa') && /SUPER|DESTACADO|PREMIUM|HIGH/i.test(card.className + ' ' + fullText.slice(0, 80)) ? 'destacado' : '';
 
     const descr = txt(descEl);
-    const pType = inferType(txt(titleEl), url, ctx.searchUrl, descr.slice(0, 120));
+    // prioridad: título y URL del aviso; después la descripción y, al final, la búsqueda
+    const pType = inferType(txt(titleEl), url) || inferType(descr.slice(0, 120)) || inferType(ctx.searchUrl);
     const title = clean(txt(titleEl)) ||
       [pType ? pType[0].toUpperCase() + pType.slice(1) : 'Inmueble', feats.bedrooms != null ? `${feats.bedrooms} dorm.` : '', district ? `en ${district}` : ''].filter(Boolean).join(' ');
 
@@ -577,7 +587,7 @@
         return { doc: new DOMParser().parseFromString(html, 'text/html'), html };
       } catch (e) {
         if (e.fatal || i >= tries || abortFlag) throw e;
-        ui.toast(`⏳ ${e.message}: reintento ${i}/${tries - 1} en ${Math.round(wait / 1000)} s`, 'warn');
+        ui.toast(`${e.message}: reintento ${i} de ${tries - 1} en ${Math.round(wait / 1000)} s`, 'warn');
         await sleep(wait);
         wait *= 2;
       }
@@ -589,7 +599,7 @@
   const RESUME_KEY = 'ui_resume_v1';
   const QUEUE_KEY = 'ui_queue_v1';
   const pageLimit = () => (cfg.maxPages > 0 ? cfg.maxPages : Infinity);
-  const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? '<1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+  const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? 'menos de 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 
   /**
    * Recorre TODAS las páginas de una búsqueda (sin tope si maxPages = 0).
@@ -598,7 +608,7 @@
   async function captureSearch(startUrl, opts = {}) {
     abortFlag = false;
     const t0 = Date.now();
-    let url, page, doc, added = 0, emptyStreak = 0;
+    let url, page, doc, added = 0, emptyStreak = 0, dynamic = false;
     const seen = new Set();
     const resume = opts.resume;
     if (resume) {
@@ -622,7 +632,7 @@
     const report = () => {
       const avg = (Date.now() - t0) / Math.max(1, page - (resume ? resume.page : 0));
       const goal = Math.min(pageLimit(), estPages || Infinity);
-      const eta = Number.isFinite(goal) ? ` · faltan ~${fmtDur(avg * (goal - page))}` : '';
+      const eta = Number.isFinite(goal) ? ` · tiempo restante: ${fmtDur(avg * (goal - page))}` : '';
       ui.refresh();
       ui.progress(`${label}Página ${page}${estPages ? '/' + Math.min(estPages, pageLimit()) : ''} · ${seen.size} avisos${total ? ' de ~' + total.toLocaleString('es-PE') : ''}${eta}`, Number.isFinite(goal) ? page / goal : 0.5);
     };
@@ -634,13 +644,13 @@
       let res;
       try { res = await fetchDoc(nxt); }
       catch (e) {
-        if (!e.fatal) ui.toast(`⚠️ Se detuvo en la página ${page + 1} (${e.message}). Pulsa «Todas las páginas» para reanudar.`, 'warn');
+        if (!e.fatal) ui.toast(`Captura interrumpida en la página ${page + 1} (${e.message}). Vuelve a pulsar «Capturar» para reanudar.`, 'warn');
         else GM_deleteValue(RESUME_KEY);
         break;
       }
       const { listings } = scrapeDocument(res.doc, nxt);
       if (!listings.length) {
-        if (page === 1) ui.toast('Las páginas descargadas no traen avisos (render dinámico). Usa el «Modo navegación».', 'warn');
+        if (page === 1) dynamic = true;
         GM_deleteValue(RESUME_KEY);
         break;
       }
@@ -654,64 +664,89 @@
     }
     if (!abortFlag) GM_deleteValue(RESUME_KEY);
     logRun({ type: 'fetch-all', pages: page, found: seen.size, added, url: startUrl, total });
-    return { pages: page, found: seen.size, added, total, aborted: abortFlag };
+    return { pages: page, found: seen.size, added, total, aborted: abortFlag, dynamic };
   }
 
   async function runExclusive(fn) {
-    if (busy) return ui.toast('Ya hay una captura en curso. Pulsa «Detener» si quieres cancelarla.', 'warn');
+    if (busy) { ui.toast('Ya hay una captura en curso.', 'warn'); return null; }
     busy = true;
-    try { return await fn(); } finally { busy = false; ui.progress(null); injectBadges(true); ui.refresh(); }
+    ui.setBusy(true);
+    try { return await fn(); } finally { busy = false; ui.setBusy(false); ui.progress(null); injectBadges(true); ui.refresh(); }
   }
 
-  function scrapeAllPagesFetch() {
-    return runExclusive(async () => {
-      const resume = GM_getValue(RESUME_KEY, null);
-      let r;
-      if (resume && resume.startUrl === location.href && confirm(`Hay una captura sin terminar de esta búsqueda (página ${resume.page}). ¿Reanudar desde ahí?\n\nCancelar = empezar de cero.`)) {
-        r = await captureSearch(location.href, { resume });
-      } else {
-        GM_deleteValue(RESUME_KEY);
-        r = await captureSearch(location.href);
+  /** Captura la búsqueda actual completa (con opción de reanudar) o la cola pendiente. */
+  async function captureAll() {
+    const queue = GM_getValue(QUEUE_KEY, []).filter((x) => !x.done);
+    if (queue.length) return captureQueue();
+    const resume = GM_getValue(RESUME_KEY, null);
+    let r;
+    if (resume && resume.startUrl === location.href && confirm(`Hay una captura sin terminar de esta búsqueda (página ${resume.page}).\n\nAceptar: reanudar desde ahí.\nCancelar: empezar de nuevo.`)) {
+      r = await captureSearch(location.href, { resume });
+    } else {
+      GM_deleteValue(RESUME_KEY);
+      r = await captureSearch(location.href);
+    }
+    if (r.dynamic) return { ...r, needsCrawl: true };
+    const short = r.total && r.found < r.total * 0.9;
+    ui.toast(`${fmt(r.found)} avisos capturados en ${r.pages} páginas (${fmt(r.added)} nuevos).${short ? ` El sitio anuncia ${fmt(r.total)}: divide la búsqueda (por distrito o rango de precio) y usa la cola para completar.` : ''}`, short ? 'warn' : 'ok');
+    return r;
+  }
+
+  async function captureQueue() {
+    const q = GM_getValue(QUEUE_KEY, []);
+    const pending = q.filter((x) => !x.done);
+    let found = 0, added = 0, i = 0;
+    for (const item of pending) {
+      if (abortFlag) break;
+      i++;
+      try {
+        const r = await captureSearch(item.url, { label: `Búsqueda ${i} de ${pending.length}`, startKey: item.url });
+        found += r.found; added += r.added;
+        if (!r.aborted) { item.done = true; item.found = r.found; item.at = nowISO(); GM_setValue(QUEUE_KEY, q); }
+      } catch (e) { ui.toast(`Búsqueda ${i}: ${e.message}`, 'warn'); }
+      await sleep(jitter(cfg.delayMs));
+    }
+    ui.toast(`Cola completada: ${fmt(found)} avisos (${fmt(added)} nuevos).`, 'ok');
+    return { found, added, aborted: abortFlag };
+  }
+
+  /** Flujo principal: capturar todo → (fichas) → enviar al tablero clasificado. */
+  function captureAndSend() {
+    const win = openDashWindow();
+    runExclusive(async () => {
+      const r = await captureAll();
+      if (r && r.needsCrawl) {
+        dashMessage('La página requiere recorrido por navegación. Continúa en la pestaña de urbania.pe.');
+        return startCrawl({ sendAfter: true });
       }
-      ui.toast(`✅ ${r.found.toLocaleString('es-PE')} avisos en ${r.pages} páginas · ${r.added} nuevos${r.total && r.found < r.total * 0.9 ? ` · el sitio anuncia ${r.total.toLocaleString('es-PE')}: usa la cola dividiendo por distrito o rango de precio` : ''}`, 'ok');
-      if (cfg.autoEnrich && !r.aborted) await enrichLoop();
+      if (abortFlag) { dashMessage('Captura detenida. Puedes enviar lo capturado desde el panel.'); return; }
+      if (cfg.autoEnrich) await enrichLoop();
+      if (abortFlag) { dashMessage('Captura detenida. Puedes enviar lo capturado desde el panel.'); return; }
+      await sendToDashboard(win);
+    });
+  }
+  function captureOnly() {
+    runExclusive(async () => {
+      const r = await captureAll();
+      if (r && r.needsCrawl) return startCrawl({ sendAfter: false });
+      if (!abortFlag && cfg.autoEnrich) await enrichLoop();
     });
   }
 
   /* Cola de búsquedas: para cubrir el 100 % cuando el sitio limita la paginación. */
   function queueAdd() {
     const q = GM_getValue(QUEUE_KEY, []);
-    if (q.some((x) => x.url === location.href)) return ui.toast('Esta búsqueda ya está en la cola', 'warn');
+    if (q.some((x) => x.url === location.href && !x.done)) return ui.toast('Esta búsqueda ya está en la cola.', 'warn');
     q.push({ url: location.href, title: clean(document.title).slice(0, 80), total: readTotal(document), done: false });
     GM_setValue(QUEUE_KEY, q);
-    ui.toast(`➕ Añadida a la cola (${q.length} búsquedas). Ve a otra búsqueda y añádela, o pulsa «Procesar cola».`, 'ok');
+    ui.toast(`Búsqueda añadida a la cola (${q.filter((x) => !x.done).length} pendientes).`, 'ok');
     ui.refresh();
   }
-  function queueRun() {
-    return runExclusive(async () => {
-      const q = GM_getValue(QUEUE_KEY, []);
-      const pending = q.filter((x) => !x.done);
-      if (!pending.length) return ui.toast('La cola está vacía o ya fue procesada. Añade búsquedas con «➕ Añadir a cola».', 'warn');
-      let found = 0, added = 0, i = 0;
-      for (const item of pending) {
-        if (abortFlag) break;
-        i++;
-        try {
-          const r = await captureSearch(item.url, { label: `Búsqueda ${i}/${pending.length}`, startKey: item.url });
-          found += r.found; added += r.added;
-          if (!r.aborted) { item.done = true; item.found = r.found; item.at = nowISO(); GM_setValue(QUEUE_KEY, q); }
-        } catch (e) { ui.toast(`⚠️ Búsqueda ${i}: ${e.message}`, 'warn'); }
-        await sleep(jitter(cfg.delayMs));
-      }
-      ui.toast(`✅ Cola procesada: ${found.toLocaleString('es-PE')} avisos · ${added} nuevos`, 'ok');
-      if (cfg.autoEnrich && !abortFlag) await enrichLoop();
-    });
-  }
-  function queueClear() { GM_setValue(QUEUE_KEY, []); ui.refresh(); ui.toast('Cola vaciada', 'ok'); }
+  function queueClear() { GM_setValue(QUEUE_KEY, []); ui.refresh(); }
 
-  /* Modo navegación: recorre las páginas cargándolas en la pestaña (más robusto). */
-  function startCrawl() {
-    GM_setValue(CRAWL_KEY, { active: true, page: 1, maxPages: cfg.maxPages > 0 ? cfg.maxPages : 0, startUrl: location.href, found: 0, added: 0 });
+  /* Recorrido por navegación (respaldo cuando las páginas se generan en el navegador). */
+  function startCrawl(opts = {}) {
+    GM_setValue(CRAWL_KEY, { active: true, page: 1, maxPages: cfg.maxPages > 0 ? cfg.maxPages : 0, startUrl: location.href, found: 0, added: 0, sendAfter: !!opts.sendAfter });
     crawlStep();
   }
   function stopCrawl(msg) {
@@ -719,22 +754,25 @@
     GM_deleteValue(CRAWL_KEY);
     if (st) logRun({ type: 'crawl', pages: st.page, found: st.found, added: st.added, url: st.startUrl });
     ui.progress(null);
+    ui.setBusy(false);
     if (msg) ui.toast(msg, 'ok');
+    if (st && st.sendAfter) ui.highlightSend();
     ui.refresh();
   }
   async function crawlStep() {
     const st = GM_getValue(CRAWL_KEY, null);
     if (!st || !st.active) return;
+    ui.setBusy(true);
     await waitForCards(8000);
     await autoScroll();
     const { listings } = scrapeDocument(document, location.href);
     const r = upsert(listings);
     st.found += listings.length; st.added += r.added;
     const lim = st.maxPages > 0 ? st.maxPages : Infinity;
-    ui.progress(`Modo navegación · página ${st.page} · ${st.found} avisos`, Number.isFinite(lim) ? st.page / lim : 0.5);
-    if (!listings.length || st.page >= lim) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`✅ Recorrido terminado: ${st.found} avisos, ${st.added} nuevos`); }
+    ui.progress(`Recorrido por navegación · página ${st.page} · ${fmt(st.found)} avisos`, Number.isFinite(lim) ? st.page / lim : 0.5);
+    if (!listings.length || st.page >= lim) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`Recorrido terminado: ${fmt(st.found)} avisos (${fmt(st.added)} nuevos).`); }
     const nxt = nextPageUrl(document, location.href, st.page + 1);
-    if (!nxt || nxt === location.href) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`✅ Última página alcanzada: ${st.found} avisos`); }
+    if (!nxt || nxt === location.href) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`Recorrido terminado: ${fmt(st.found)} avisos (${fmt(st.added)} nuevos).`); }
     st.page++;
     GM_setValue(CRAWL_KEY, st);
     await sleep(jitter(cfg.delayMs));
@@ -755,13 +793,13 @@
     window.scrollTo(0, 0);
   }
 
-  /** Abre la ficha de cada aviso pendiente (todas si detailLimit = 0). Guarda por lotes y se puede reanudar. */
+  /** Abre la ficha de cada aviso pendiente (todas si detailLimit = 0). Guarda por lotes y reintenta errores. */
   async function enrichLoop() {
     abortFlag = false;
     const db = loadDB();
     let todo = Object.values(db.listings).filter((l) => l.url && (!l.detailScrapedAt || (l.detailError && (l.detailTries || 0) < 3)));
     if (cfg.detailLimit > 0) todo = todo.slice(0, cfg.detailLimit);
-    if (!todo.length) return ui.toast('Todas las fichas ya están enriquecidas 🎉', 'ok');
+    if (!todo.length) return;
     const t0 = Date.now();
     let i = 0, geo = 0, errors = 0;
     const pending = {};
@@ -774,8 +812,7 @@
     for (const l of todo) {
       if (abortFlag) break;
       i++;
-      const eta = fmtDur(((Date.now() - t0) / i) * (todo.length - i));
-      ui.progress(`Ficha ${i.toLocaleString('es-PE')}/${todo.length.toLocaleString('es-PE')} · ${geo} con coordenadas · faltan ~${eta}`, i / todo.length);
+      ui.progress(`Fichas ${fmt(i)} de ${fmt(todo.length)} · ${fmt(geo)} con coordenadas · tiempo restante: ${fmtDur(((Date.now() - t0) / i) * (todo.length - i))}`, i / todo.length);
       try {
         const { doc, html } = await fetchDoc(l.url, 3);
         const d = scrapeDetail(doc, html);
@@ -789,13 +826,13 @@
       await sleep(jitter(cfg.delayMs));
     }
     flush();
-    ui.toast(`📍 ${i.toLocaleString('es-PE')} fichas enriquecidas · ${geo} con coordenadas${errors ? ` · ${errors} con error (se reintentarán)` : ''}`, 'ok');
+    ui.toast(`${fmt(i)} fichas procesadas · ${fmt(geo)} con coordenadas${errors ? ` · ${errors} con error (se reintentarán)` : ''}.`, 'ok');
   }
-  const enrichDetails = () => runExclusive(enrichLoop);
 
   /* =========================================================================
-   * 7. EXPORTACIÓN Y ENVÍO AL DASHBOARD
+   * 7. ENVÍO AL TABLERO
    * ========================================================================= */
+  const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('es-PE'));
   function allListings() { return Object.values(loadDB().listings); }
 
   function download(name, content, mime) {
@@ -806,273 +843,320 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-  const CSV_COLS = ['id', 'operation', 'propertyType', 'title', 'price', 'currency', 'maintenance', 'maintenanceCurrency', 'areaTotal', 'areaBuilt', 'bedrooms', 'bathrooms', 'parking', 'ageYears', 'district', 'city', 'address', 'lat', 'lng', 'publisher', 'postedDays', 'isDevelopment', 'url', 'firstSeen', 'lastSeen'];
-  function toCSV(rows) {
-    const esc = (v) => { if (v == null) return ''; const s = String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    return '﻿' + [CSV_COLS.join(',')].concat(rows.map((r) => CSV_COLS.map((c) => esc(r[c])).join(','))).join('\n');
-  }
   function exportPayload() {
     const db = loadDB();
     return { kind: 'URBANIA_EXPORT', version: VERSION, exportedAt: nowISO(), batchId: Math.random().toString(36).slice(2), listings: Object.values(db.listings), runs: db.runs || [] };
   }
 
-  /** Abre el dashboard y le transfiere los datos vía postMessage (con reintentos y acuse). */
-  function sendToDashboard() {
+  /* Ventana del tablero: se abre en el clic (evita el bloqueo de ventanas emergentes) y muestra el progreso. */
+  let dashWin = null;
+  const LOADING_HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Urbania Intelligence · Preparando datos</title>
+<style>body{margin:0;font:14px/1.5 Inter,system-ui,sans-serif;background:#f5f6f8;color:#101828;display:grid;place-items:center;height:100vh}
+.c{width:min(440px,90vw);background:#fff;border:1px solid #e4e7ec;border-radius:12px;padding:28px;box-shadow:0 8px 24px rgba(16,24,40,.08)}
+h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{height:6px;background:#eceef2;border-radius:3px;margin:18px 0 10px;overflow:hidden}
+.b i{display:block;height:100%;width:2%;background:#101828;transition:width .3s}</style></head>
+<body><div class="c"><h1>Preparando datos para el tablero</h1><p id="m">Iniciando la captura en urbania.pe…</p><div class="b"><i id="b"></i></div><p>No cierres esta ventana: los avisos se cargarán aquí automáticamente al terminar.</p></div></body></html>`;
+  function openDashWindow() {
+    let w = null;
+    try { w = window.open('', 'urbania-dashboard'); } catch { /* bloqueada */ }
+    if (!w) { ui.toast('El navegador bloqueó la ventana del tablero. Permite ventanas emergentes para urbania.pe.', 'warn'); return null; }
+    try { if (w.location.href === 'about:blank') { w.document.open(); w.document.write(LOADING_HTML); w.document.close(); } } catch { /* ya muestra el tablero */ }
+    dashWin = w;
+    try { window.focus(); } catch { /* sin efecto */ }
+    return w;
+  }
+  function dashProgress(msg, frac) {
+    if (!dashWin || dashWin.closed) return;
+    try { dashWin.document.getElementById('m').textContent = msg; if (frac != null) dashWin.document.getElementById('b').style.width = Math.max(2, Math.min(100, frac * 100)) + '%'; } catch { /* otro origen */ }
+  }
+  const dashMessage = (msg) => dashProgress(msg, null);
+
+  /** Comprueba que la URL configurada responde con el tablero (detecta 404 de Vercel). */
+  function checkDashboard(url) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== 'function') return resolve({ ok: true, unknown: true });
+      GM_xmlhttpRequest({
+        method: 'GET', url, timeout: 12000,
+        onload: (r) => {
+          const vercelErr = /x-vercel-error:\s*(\S+)/i.exec(r.responseHeaders || '');
+          if (r.status === 404 || vercelErr) return resolve({ ok: false, reason: `la dirección no tiene un despliegue activo (${vercelErr ? vercelErr[1] : 'HTTP ' + r.status})` });
+          if (r.status >= 400) return resolve({ ok: false, reason: `el servidor respondió HTTP ${r.status}` });
+          if (!/Urbania Intelligence/.test(r.responseText || '')) return resolve({ ok: false, reason: 'la dirección responde, pero no es el tablero de Urbania Intelligence' });
+          resolve({ ok: true });
+        },
+        onerror: () => resolve({ ok: false, reason: 'no se pudo conectar con la dirección' }),
+        ontimeout: () => resolve({ ok: true, unknown: true }),
+      });
+    });
+  }
+
+  /** Navega la ventana al tablero y transfiere los datos por postMessage (con acuse de recibo). */
+  async function sendToDashboard(win) {
     const payload = exportPayload();
-    if (!payload.listings.length) return ui.toast('Aún no hay datos: captura una búsqueda primero.', 'warn');
-    const target = new URL(cfg.dashboardUrl);
+    if (!payload.listings.length) { dashMessage('No hay avisos capturados.'); return ui.toast('Aún no hay avisos capturados.', 'warn'); }
+    let target;
+    try { target = new URL(cfg.dashboardUrl); } catch { ui.openSettings('La URL del tablero no es válida.'); return; }
+    ui.progress('Verificando el tablero…', 0.98);
+    dashProgress('Verificando el tablero…', 0.98);
+    const chk = await checkDashboard(target.origin + '/');
+    if (!chk.ok) {
+      dashMessage(`No se pudo abrir el tablero: ${chk.reason}. Revisa la URL en los ajustes del capturador.`);
+      ui.openSettings(`No se pudo abrir ${target.origin}: ${chk.reason}. Copia la URL exacta desde Vercel (Project → Domains).`);
+      return;
+    }
+    win = win && !win.closed ? win : dashWin && !dashWin.closed ? dashWin : null;
+    if (!win) { try { win = window.open('', 'urbania-dashboard'); } catch { /* bloqueada */ } }
+    if (!win) { ui.highlightSend(); return ui.toast('Pulsa «Enviar al tablero» para abrir la ventana.', 'warn'); }
     target.hash = 'import';
-    const win = window.open(target.href, 'urbania-dashboard');
-    if (!win) { ui.toast('El navegador bloqueó la ventana emergente. Permítela para este sitio.', 'warn'); return; }
-    ui.launch();
-    let acked = false, tries = 0;
-    const onMsg = (ev) => {
-      if (ev.origin !== target.origin) return;
-      if (ev.data && ev.data.kind === 'URBANIA_ACK' && ev.data.batchId === payload.batchId) {
-        acked = true; window.removeEventListener('message', onMsg);
-        ui.toast(`🛰️ ${ev.data.count ?? payload.listings.length} inmuebles aterrizaron en el dashboard`, 'ok');
-      }
-    };
-    window.addEventListener('message', onMsg);
-    const iv = setInterval(() => {
-      tries++;
-      if (acked || tries > 60 || win.closed) {
-        clearInterval(iv); window.removeEventListener('message', onMsg);
-        if (!acked) ui.toast('No hubo confirmación del dashboard. Revisa la URL en ⚙️ o usa «JSON» y arrástralo al dashboard.', 'warn');
-        return;
-      }
-      try { win.postMessage(payload, target.origin); } catch { /* aún cargando */ }
-    }, 500);
+    win.location.href = target.href;
+    ui.progress(`Enviando ${fmt(payload.listings.length)} avisos al tablero…`, 1);
+    await new Promise((resolve) => {
+      let tries = 0;
+      const onMsg = (ev) => {
+        if (ev.origin !== target.origin || !ev.data || ev.data.kind !== 'URBANIA_ACK' || ev.data.batchId !== payload.batchId) return;
+        cleanup(); ui.toast(`${fmt(ev.data.count)} avisos entregados y clasificados en el tablero.`, 'ok'); resolve();
+      };
+      const iv = setInterval(() => {
+        if (++tries > 80 || win.closed) { cleanup(); ui.toast('El tablero no confirmó la recepción. Comprueba la URL en los ajustes o usa «Respaldo JSON» e impórtalo.', 'warn'); return resolve(); }
+        try { win.postMessage(payload, target.origin); } catch { /* cargando */ }
+      }, 500);
+      function cleanup() { clearInterval(iv); window.removeEventListener('message', onMsg); }
+      window.addEventListener('message', onMsg);
+    });
+  }
+  function sendNow() {
+    const win = openDashWindow();
+    runExclusive(() => sendToDashboard(win));
   }
 
   function diagnostics() {
     const { cards, strategy } = findCards(document);
     const blobs = extractJsonBlobs(document);
-    const sample = cards.slice(0, 2).map((c) => c.outerHTML.slice(0, 6000));
     const report = {
-      version: VERSION, url: location.href, at: nowISO(), strategy, cards: cards.length,
+      version: VERSION, url: location.href, at: nowISO(), strategy, cards: cards.length, total: readTotal(document),
+      nextPage: nextPageUrl(document, location.href, 2),
       jsonBlobs: blobs.map((b) => ({ kind: b.kind, name: b.name, postings: collectPostingObjects(b.data).length })),
       parsed: scrapeDocument(document, location.href).listings.slice(0, 3),
-      dataQa: Array.from(new Set($$(document, '[data-qa]').map((e) => e.getAttribute('data-qa')))).slice(0, 120),
-      sampleCardsHtml: sample,
+      dataQa: Array.from(new Set($$(document, '[data-qa]').map((e) => e.getAttribute('data-qa')))).slice(0, 150),
+      sampleCardsHtml: cards.slice(0, 2).map((c) => c.outerHTML.slice(0, 8000)),
     };
     download(`urbania-diagnostico-${stamp()}.json`, JSON.stringify(report, null, 2), 'application/json');
-    ui.toast('🧪 Diagnóstico descargado. Compártelo para afinar los selectores.', 'ok');
   }
 
   /* =========================================================================
-   * 8. BADGES DE INTELIGENCIA EN LA PÁGINA
+   * 8. INDICADORES SOBRE CADA AVISO
    * ========================================================================= */
   const median = (arr) => { const a = arr.filter((x) => Number.isFinite(x)).sort((x, y) => x - y); if (!a.length) return null; const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
-  function areaOf(l) { return l.areaBuilt || l.areaTotal || null; }
-  function ppm2(l) { const a = areaOf(l); return l.price && a ? l.price / a : null; }
+  const areaOf = (l) => l.areaBuilt || l.areaTotal || null;
+  const ppm2 = (l) => { const a = areaOf(l); return l.price && a ? l.price / a : null; };
 
   function injectBadges(force = false) {
-    if (!cfg.showBadges) return;
     if (force) $$(document, '.ui-badge').forEach((b) => b.remove());
+    if (!cfg.showBadges) return;
     const db = loadDB();
-    const all = Object.values(db.listings);
     const groups = {};
-    for (const l of all) {
+    for (const l of Object.values(db.listings)) {
       const v = ppm2(l); if (!v) continue;
       const k = `${l.district}|${l.operation}|${l.propertyType}|${l.currency}`;
       (groups[k] = groups[k] || []).push(v);
     }
-    const { cards } = findCards(document);
-    for (const card of cards) {
+    for (const card of findCards(document).cards) {
       if (card.querySelector('.ui-badge')) continue;
-      const l = parseCard(card, { searchUrl: location.href });
-      if (!l) continue;
-      const stored = db.listings[l.id] || l;
-      const v = ppm2(stored);
-      if (!v) continue;
-      const g = groups[`${stored.district}|${stored.operation}|${stored.propertyType}|${stored.currency}`] || [];
+      const parsed = parseCard(card, { searchUrl: location.href });
+      if (!parsed) continue;
+      const l = db.listings[parsed.id] || parsed;
+      const v = ppm2(l); if (!v) continue;
+      const g = groups[`${l.district}|${l.operation}|${l.propertyType}|${l.currency}`] || [];
       const med = g.length >= 5 ? median(g) : null;
       const diff = med ? (v - med) / med : null;
-      const sym = stored.currency === 'USD' ? 'US$' : 'S/';
+      const hist = l.history && l.history.length > 1 ? l.history : null;
+      const drop = hist ? (hist[hist.length - 1].price - hist[0].price) / hist[0].price : 0;
       const b = document.createElement('div');
       b.className = 'ui-badge';
-      const tone = diff == null ? '#5b6b8c' : diff <= -0.12 ? '#0aac23' : diff >= 0.12 ? '#dc3c3d' : '#5b6b8c';
-      const hist = stored.history && stored.history.length > 1 ? stored.history : null;
-      const drop = hist ? (hist[hist.length - 1].price - hist[0].price) / hist[0].price : 0;
-      b.innerHTML = `<span>${sym} ${Math.round(v).toLocaleString('es-PE')}/m²</span>` +
-        (diff != null ? `<b>${diff <= -0.12 ? '▼ Oportunidad ' : diff >= 0.12 ? '▲ ' : '≈ '}${(diff * 100).toFixed(0)}% vs mediana distrito</b>` : '<b>Mediana: faltan datos</b>') +
-        (drop < -0.005 ? `<b>💸 Bajó ${(Math.abs(drop) * 100).toFixed(1)}%</b>` : '');
-      b.style.cssText = `position:absolute;top:8px;left:8px;z-index:20;display:flex;gap:6px;flex-wrap:wrap;font:600 12px/1.2 system-ui,sans-serif;color:#fff;pointer-events:none`;
-      for (const s of b.children) s.style.cssText = `background:${s.tagName === 'SPAN' ? 'rgba(15,23,42,.88)' : tone};padding:4px 8px;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.25);font-weight:${s.tagName === 'B' ? 700 : 600}`;
+      b.style.cssText = 'position:absolute;top:8px;left:8px;z-index:20;display:flex;align-items:center;gap:8px;padding:5px 9px;border-radius:6px;background:rgba(16,24,40,.9);color:#fff;font:500 12px/1.2 Inter,system-ui,sans-serif;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.2)';
+      const color = diff == null ? '#c2c7d0' : diff <= -0.1 ? '#6ee787' : diff >= 0.1 ? '#ff9b9b' : '#c2c7d0';
+      b.innerHTML = `<span>${l.currency === 'USD' ? 'US$' : 'S/'} ${Math.round(v).toLocaleString('es-PE')} /m²</span>` +
+        (diff != null ? `<span style="color:${color};font-weight:600">${diff > 0 ? '+' : ''}${(diff * 100).toFixed(0)} % vs. distrito</span>` : '') +
+        (drop < -0.005 ? `<span style="color:#6ee787;font-weight:600">Precio ${(drop * 100).toFixed(1)} %</span>` : '');
       if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
       card.appendChild(b);
     }
   }
 
   /* =========================================================================
-   * 9. INTERFAZ (panel flotante en Shadow DOM)
+   * 9. PANEL
    * ========================================================================= */
+  const ICON = {
+    logo: '<path d="M4 20V10l5-3v13M9 20V4l6 3v13M15 20v-8l5 2v6M2 20h20"/>',
+    send: '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7Z"/>',
+    down: '<path d="M12 3v12M7 10l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
+    min: '<path d="M5 12h14"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  };
+  const svg = (name, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+  const searchKey = (u) => { try { const x = new URL(u); return x.origin + x.pathname.replace(/-pagina-\d+/, '').replace(/\.html$/, ''); } catch { return u; } };
+
   const ui = (() => {
     const host = document.createElement('div');
     host.id = 'urbania-intelligence';
-    host.style.cssText = 'position:fixed;z-index:2147483646;right:18px;bottom:18px;';
+    host.style.cssText = 'position:fixed;z-index:2147483646;right:20px;bottom:20px;';
     document.documentElement.appendChild(host);
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `
 <style>
   :host{all:initial}
-  *{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
-  .fab{width:62px;height:62px;border-radius:20px;border:0;cursor:pointer;background:conic-gradient(from 210deg,#6a4ce2,#257de0,#00b894,#6a4ce2);box-shadow:0 10px 30px rgba(37,125,224,.45);display:grid;place-items:center;color:#fff;font-size:28px;transition:transform .2s}
-  .fab:hover{transform:translateY(-3px) rotate(-4deg)}
-  .fab .cnt{position:absolute;top:-6px;right:-6px;background:#ec4647;color:#fff;font:700 11px system-ui;border-radius:999px;padding:3px 7px;border:2px solid #fff}
-  .panel{width:360px;max-height:82vh;overflow:auto;background:rgba(12,16,28,.96);color:#e8ecf5;border:1px solid rgba(255,255,255,.1);border-radius:22px;box-shadow:0 24px 60px rgba(0,0,0,.45);backdrop-filter:blur(12px);padding:16px;display:none}
+  *{box-sizing:border-box;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+  .fab{position:relative;display:flex;align-items:center;gap:8px;height:44px;padding:0 14px 0 12px;border-radius:10px;border:1px solid #2b3442;background:#101828;color:#fff;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(16,24,40,.25)}
+  .fab:hover{background:#1d2939}
+  .fab .cnt{font-weight:500;color:#98a2b3;font-variant-numeric:tabular-nums}
+  .panel{width:360px;max-height:84vh;overflow:auto;background:#fff;color:#101828;border:1px solid #e4e7ec;border-radius:12px;box-shadow:0 16px 48px rgba(16,24,40,.18);display:none}
   .open .panel{display:block}.open .fab{display:none}
-  header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
-  header .logo{width:36px;height:36px;border-radius:12px;background:conic-gradient(from 210deg,#6a4ce2,#257de0,#00b894,#6a4ce2);display:grid;place-items:center;font-size:18px}
-  header h1{font-size:15px;margin:0;line-height:1.1}header small{color:#8d98b3;font-size:11px}
-  header .x{margin-left:auto;background:none;border:0;color:#8d98b3;font-size:20px;cursor:pointer}
-  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
-  .stat{background:rgba(255,255,255,.05);border-radius:14px;padding:10px}
-  .stat b{display:block;font-size:17px}.stat span{font-size:10.5px;color:#8d98b3;text-transform:uppercase;letter-spacing:.04em}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  button.act{border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.06);color:#e8ecf5;border-radius:12px;padding:10px;font-size:12.5px;font-weight:600;cursor:pointer;text-align:left;display:flex;gap:8px;align-items:center;transition:background .15s,transform .15s}
-  button.act:hover{background:rgba(255,255,255,.12);transform:translateY(-1px)}
-  button.act.full{grid-column:1/-1}
-  .launch{grid-column:1/-1;position:relative;overflow:hidden;border:0;border-radius:16px;padding:14px 16px;cursor:pointer;color:#fff;font-weight:800;font-size:14px;letter-spacing:.02em;background:linear-gradient(120deg,#6a4ce2,#257de0 45%,#00b894);background-size:200% 200%;animation:flow 6s ease infinite;box-shadow:0 10px 26px rgba(106,76,226,.4);display:flex;align-items:center;gap:10px;justify-content:center}
-  .launch .rocket{display:inline-block;font-size:20px;transition:transform .2s}
-  .launch:hover .rocket{transform:translate(3px,-3px) rotate(-8deg)}
-  .launch.fly .rocket{animation:fly 1.1s cubic-bezier(.5,-0.4,.7,1) forwards}
-  .launch .trail{position:absolute;inset:0;pointer-events:none}
-  .launch .star{position:absolute;width:3px;height:3px;border-radius:50%;background:#fff;opacity:.0;animation:twinkle 2.4s infinite}
-  @keyframes flow{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
-  @keyframes fly{0%{transform:translate(0,0)}30%{transform:translate(-6px,6px) rotate(10deg)}100%{transform:translate(260px,-120px) rotate(-30deg) scale(.4);opacity:0}}
-  @keyframes twinkle{0%,100%{opacity:0}50%{opacity:.9}}
-  .sec{font-size:10.5px;color:#8d98b3;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 6px}
-  .prog{margin:12px 0 0;display:none}.prog.on{display:block}
-  .bar{height:8px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
-  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#257de0,#00b894);transition:width .3s}
-  .prog p{font-size:12px;margin:6px 0;color:#b9c3da;display:flex;justify-content:space-between;align-items:center;gap:8px}
-  .prog button{background:#ec4647;border:0;color:#fff;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer}
-  .toast{position:fixed;right:18px;top:18px;max-width:340px;background:#111827;color:#fff;padding:12px 14px;border-radius:14px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.35);border-left:4px solid #257de0;opacity:0;transform:translateY(-10px);transition:all .25s;pointer-events:none}
-  .toast.on{opacity:1;transform:none}.toast.ok{border-color:#0aac23}.toast.warn{border-color:#fbb315}
-  .cfg{display:none;margin-top:10px;background:rgba(255,255,255,.04);border-radius:14px;padding:10px}
+  header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #eaecf0}
+  .logo{width:30px;height:30px;border-radius:8px;background:#101828;color:#fff;display:grid;place-items:center}
+  header b{display:block;font-size:14px}header small{display:block;font-size:12px;color:#667085}
+  .icon-btn{margin-left:auto;width:30px;height:30px;border:0;border-radius:7px;background:none;color:#667085;cursor:pointer;display:grid;place-items:center}
+  .icon-btn:hover{background:#f2f4f7;color:#101828}
+  .body{padding:14px 16px 16px}
+  .ctx{font-size:12.5px;color:#475467;margin-bottom:12px;line-height:1.45}
+  .ctx b{color:#101828;font-weight:600}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #eaecf0;border-radius:10px;margin-bottom:14px}
+  .stat{padding:10px 12px;border-left:1px solid #eaecf0}.stat:first-child{border-left:0}
+  .stat b{display:block;font-size:17px;font-weight:650;font-variant-numeric:tabular-nums}
+  .stat span{font-size:11.5px;color:#667085}
+  .primary{width:100%;height:42px;border:0;border-radius:9px;background:#101828;color:#fff;font-size:13.5px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer}
+  .primary:hover{background:#1d2939}
+  .primary:disabled,.btn:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+  .btn{height:36px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;color:#344054;font-size:12.5px;font-weight:500;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}
+  .btn:hover{background:#f9fafb}
+  .btn.pulse{border-color:#101828;box-shadow:0 0 0 3px rgba(16,24,40,.12)}
+  .sec{display:flex;align-items:center;justify-content:space-between;margin:16px 0 8px;font-size:12px;font-weight:600;color:#344054}
+  .sec span{font-weight:500;color:#667085}
+  .prog{display:none;margin-top:14px;padding:12px;border:1px solid #eaecf0;border-radius:10px;background:#f9fafb}
+  .prog.on{display:block}
+  .prog p{margin:0 0 8px;font-size:12.5px;color:#344054;line-height:1.4}
+  .bar{height:6px;border-radius:3px;background:#eaecf0;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:#101828;transition:width .3s}
+  .prog .stop{margin-top:10px;height:30px;width:100%}
+  .links{display:flex;gap:14px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid #eaecf0}
+  .links button{border:0;background:none;padding:0;font-size:12.5px;color:#475467;cursor:pointer}
+  .links button:hover{color:#101828;text-decoration:underline}
+  .links .danger{color:#b42318;margin-left:auto}
+  .cfg{display:none;margin-top:14px;padding:12px;border:1px solid #eaecf0;border-radius:10px}
   .cfg.on{display:block}
-  .cfg label{display:block;font-size:11.5px;color:#8d98b3;margin:6px 0 3px}
-  .cfg input[type=text],.cfg input[type=number]{width:100%;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0b1020;color:#fff;font-size:12.5px}
-  .cfg .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
-  .cfg .chk{display:flex;gap:6px;align-items:center;color:#b9c3da;font-size:12px;margin-top:8px}
-  .cfg .save{margin-top:10px;width:100%;background:#257de0;border:0;color:#fff;border-radius:10px;padding:9px;font-weight:700;cursor:pointer}
-  .note{font-size:11px;color:#8d98b3;margin:6px 0 0}
-  .qcount{background:#257de0;color:#fff;border-radius:99px;padding:1px 7px;margin-left:4px;letter-spacing:0}
-  .qcount:empty{display:none}
-  .foot{margin-top:12px;font-size:10.5px;color:#64708c;text-align:center}
-  .foot a{color:#84b9f3}
+  .cfg .err{display:none;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#fef3f2;color:#b42318;font-size:12px;line-height:1.4}
+  .cfg .err.on{display:block}
+  .cfg label{display:block;font-size:12px;color:#475467;font-weight:500;margin:8px 0 4px}
+  .cfg input[type=text],.cfg input[type=number]{width:100%;height:34px;padding:0 10px;border:1px solid #d0d5dd;border-radius:8px;font-size:12.5px;color:#101828}
+  .cfg .url{display:flex;gap:6px}.cfg .url input{flex:1}.cfg .url .btn{height:34px;padding:0 10px}
+  .cfg .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .cfg .chk{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#344054;font-weight:400;margin-top:10px;line-height:1.35}
+  .cfg .hint{font-size:11.5px;color:#667085;margin-top:4px}
+  .cfg .ok{color:#067647}.cfg .bad{color:#b42318}
+  .toast{position:fixed;right:20px;top:20px;max-width:360px;background:#101828;color:#fff;padding:12px 14px;border-radius:10px;font-size:13px;line-height:1.45;box-shadow:0 12px 32px rgba(16,24,40,.3);border-left:3px solid #98a2b3;opacity:0;transform:translateY(-8px);transition:all .2s;pointer-events:none}
+  .toast.on{opacity:1;transform:none}.toast.ok{border-left-color:#32d583}.toast.warn{border-left-color:#fdb022}
 </style>
 <div class="wrap">
-  <button class="fab" title="Urbania Intelligence">🏙️<span class="cnt">0</span></button>
-  <div class="panel">
-    <header><div class="logo">🏙️</div><div><h1>Urbania Intelligence</h1><small>Radar de mercado para agentes · v${VERSION}</small></div><button class="x" title="Minimizar">–</button></header>
-    <div class="stats">
-      <div class="stat"><b data-k="page">0</b><span>En página</span></div>
-      <div class="stat"><b data-k="total">0</b><span>Guardados</span></div>
-      <div class="stat"><b data-k="dist">0</b><span>Distritos</span></div>
-      <div class="stat"><b data-k="ppm">–</b><span>S/ por m²</span></div>
-      <div class="stat"><b data-k="ppmu">–</b><span>US$ por m²</span></div>
-      <div class="stat"><b data-k="geo">0</b><span>Con mapa</span></div>
-    </div>
-    <div class="grid">
-      <button class="launch" data-a="send"><span class="trail"></span><span class="rocket">🚀</span> Lanzar al Dashboard</button>
-    </div>
-    <div class="sec">Capturar</div>
-    <div class="grid">
-      <button class="act" data-a="page">🔍 Esta página</button>
-      <button class="act" data-a="all">⚡ Todas las páginas</button>
-      <button class="act" data-a="crawl">🧭 Modo navegación</button>
-      <button class="act" data-a="detail">📍 Enriquecer fichas</button>
-    </div>
-    <div class="sec">Cola de búsquedas <span class="qcount" data-k="queue"></span></div>
-    <div class="grid">
-      <button class="act" data-a="qadd">➕ Añadir a cola</button>
-      <button class="act" data-a="qrun">▶️ Procesar cola</button>
-      <button class="act full" data-a="qclear">🧹 Vaciar cola</button>
-    </div>
-    <div class="sec">Exportar y herramientas</div>
-    <div class="grid">
-      <button class="act" data-a="csv">📄 CSV (Excel)</button>
-      <button class="act" data-a="json">🧬 JSON</button>
-      <button class="act" data-a="copy">📋 Copiar JSON</button>
-      <button class="act" data-a="diag">🧪 Diagnóstico</button>
-      <button class="act" data-a="cfg">⚙️ Ajustes</button>
-      <button class="act" data-a="clear">🗑️ Borrar datos</button>
-    </div>
-    <div class="cfg">
-      <label>URL de tu dashboard (Vercel)</label>
-      <input type="text" data-c="dashboardUrl" placeholder="https://tu-proyecto.vercel.app">
-      <div class="row">
-        <div><label>Máx. páginas</label><input type="number" data-c="maxPages" min="0"></div>
-        <div><label>Pausa (ms)</label><input type="number" data-c="delayMs" min="300" step="100"></div>
-        <div><label>Fichas/tanda</label><input type="number" data-c="detailLimit" min="0"></div>
+  <button class="fab" title="Urbania Intelligence">${svg('logo', 18)}<span>Capturador</span><span class="cnt" data-k="fab">0</span></button>
+  <div class="panel" role="dialog" aria-label="Capturador Urbania Intelligence">
+    <header><div class="logo">${svg('logo', 18)}</div><div><b>Urbania Intelligence</b><small>Capturador de avisos · v${VERSION}</small></div><button class="icon-btn" data-a="min" title="Minimizar">${svg('min')}</button></header>
+    <div class="body">
+      <div class="ctx" data-k="ctx"></div>
+      <div class="stats">
+        <div class="stat"><b data-k="total">0</b><span>Guardados</span></div>
+        <div class="stat"><b data-k="search">0</b><span>Esta búsqueda</span></div>
+        <div class="stat"><b data-k="detail">0</b><span>Con ficha</span></div>
       </div>
-      <p class="note">0 = sin límite (recomendado). Con «Máx. páginas» en 0 se recorren todas las páginas de la búsqueda.</p>
-      <label class="chk"><input type="checkbox" data-c="autoEnrich"> Abrir todas las fichas al terminar cada captura (coordenadas, antigüedad, amenities)</label>
-      <label class="chk"><input type="checkbox" data-c="showBadges"> Mostrar badges de precio/m² en los avisos</label>
-      <button class="save">Guardar ajustes</button>
+      <button class="primary" data-a="go">${svg('send')}<span data-k="goLabel">Capturar todo y enviar</span></button>
+      <div class="row">
+        <button class="btn" data-a="capture">${svg('down')}Solo capturar</button>
+        <button class="btn" data-a="send">${svg('send')}Enviar al tablero</button>
+      </div>
+      <div class="sec">Cola de búsquedas <span data-k="queue">vacía</span></div>
+      <div class="row" style="margin-top:0">
+        <button class="btn" data-a="qadd">${svg('plus')}Añadir búsqueda</button>
+        <button class="btn" data-a="qclear">Vaciar cola</button>
+      </div>
+      <div class="prog"><p class="msg"></p><div class="bar"><i></i></div><button class="btn stop" data-a="stop">${svg('stop', 14)}Detener</button></div>
+      <div class="cfg">
+        <div class="err"></div>
+        <label>URL del tablero</label>
+        <div class="url"><input type="text" data-c="dashboardUrl" placeholder="https://tu-proyecto.vercel.app"><button class="btn" data-a="test">Probar</button></div>
+        <div class="hint" data-k="testResult">Vercel → tu proyecto → Domains.</div>
+        <div class="grid2">
+          <div><label>Pausa entre páginas (ms)</label><input type="number" data-c="delayMs" min="300" step="100"></div>
+          <div><label>Máx. páginas (0 = todas)</label><input type="number" data-c="maxPages" min="0"></div>
+        </div>
+        <label class="chk"><input type="checkbox" data-c="autoEnrich"><span>Incluir ficha completa de cada aviso (coordenadas, antigüedad, amenities). Más lento.</span></label>
+        <label class="chk"><input type="checkbox" data-c="showBadges"><span>Mostrar precio/m² y comparación con el distrito sobre cada aviso</span></label>
+        <div class="row"><button class="btn" data-a="cfgClose">Cancelar</button><button class="primary" style="height:36px" data-a="save">Guardar</button></div>
+      </div>
+      <div class="links">
+        <button data-a="cfg">Ajustes</button>
+        <button data-a="backup">Respaldo JSON</button>
+        <button data-a="diag">Diagnóstico</button>
+        <button class="danger" data-a="clear">Borrar datos</button>
+      </div>
     </div>
-    <div class="prog"><p><span class="msg"></span><button class="stop">Detener</button></p><div class="bar"><i></i></div></div>
-    <div class="foot">Datos guardados localmente en Tampermonkey · <a href="#" data-a="open">Abrir dashboard ↗</a></div>
   </div>
-  <div class="toast"></div>
+  <div class="toast" role="status"></div>
 </div>`;
     const wrap = root.querySelector('.wrap');
     const q = (s) => root.querySelector(s);
+    const set = (k, v) => { const el = root.querySelector(`[data-k="${k}"]`); if (el) el.textContent = v; };
 
-    // Estrellas decorativas en el botón de lanzamiento
-    const trail = q('.trail');
-    for (let i = 0; i < 14; i++) {
-      const s = document.createElement('span'); s.className = 'star';
-      s.style.left = Math.random() * 100 + '%'; s.style.top = Math.random() * 100 + '%'; s.style.animationDelay = (Math.random() * 2.4) + 's';
-      trail.appendChild(s);
+    function fillCfg() {
+      for (const inp of root.querySelectorAll('[data-c]')) {
+        const k = inp.getAttribute('data-c');
+        if (inp.type === 'checkbox') inp.checked = !!cfg[k]; else inp.value = cfg[k];
+      }
     }
-
-    q('.fab').onclick = () => { wrap.classList.add('open'); refresh(); };
-    q('.x').onclick = () => wrap.classList.remove('open');
-    q('.stop').onclick = () => { abortFlag = true; toast('⏹️ Deteniendo… el progreso queda guardado para reanudar', 'ok'); if (GM_getValue(CRAWL_KEY, null)) stopCrawl('⏹️ Recorrido detenido'); };
-
-    for (const inp of root.querySelectorAll('[data-c]')) {
-      const k = inp.getAttribute('data-c');
-      if (inp.type === 'checkbox') inp.checked = !!cfg[k]; else inp.value = cfg[k];
-    }
-    q('.save').onclick = () => {
+    function readCfg() {
       for (const inp of root.querySelectorAll('[data-c]')) {
         const k = inp.getAttribute('data-c');
         cfg[k] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? Math.max(0, +inp.value || 0) : inp.value.trim().replace(/\/+$/, '');
       }
       cfg.delayMs = Math.max(300, cfg.delayMs || 1200);
-      try { new URL(cfg.dashboardUrl); } catch { return toast('La URL del dashboard no es válida', 'warn'); }
-      saveCfg(); toast('Ajustes guardados', 'ok'); q('.cfg').classList.remove('on');
-    };
+    }
+    function openSettings(error) {
+      wrap.classList.add('open');
+      fillCfg();
+      q('.cfg').classList.add('on');
+      const e = q('.cfg .err');
+      e.textContent = error || ''; e.classList.toggle('on', !!error);
+    }
 
     const actions = {
-      page: async () => {
-        await autoScroll();
-        const { listings, meta } = scrapeDocument(document, location.href);
-        if (!listings.length) return toast('No se detectaron avisos en esta página. Prueba en una página de resultados o usa 🧪 Diagnóstico.', 'warn');
-        const r = upsert(listings);
-        logRun({ type: 'page', found: listings.length, added: r.added, url: location.href, strategy: meta.strategy });
-        toast(`✅ ${listings.length} avisos · ${r.added} nuevos · ${r.priceChanges} cambios de precio`, 'ok');
-        injectBadges(true); refresh();
-      },
-      all: () => scrapeAllPagesFetch(),
-      crawl: () => { if (confirm(`Se recorrerán ${cfg.maxPages > 0 ? 'hasta ' + cfg.maxPages : 'TODAS las'} páginas navegando en esta pestaña. ¿Continuar?`)) startCrawl(); },
+      go: () => captureAndSend(),
+      capture: () => captureOnly(),
+      send: () => { q('[data-a="send"]').classList.remove('pulse'); sendNow(); },
       qadd: () => queueAdd(),
-      qrun: () => queueRun(),
       qclear: () => { if (confirm('¿Vaciar la cola de búsquedas?')) queueClear(); },
-      detail: () => enrichDetails(),
-      send: () => sendToDashboard(),
-      csv: () => download(`urbania-${stamp()}.csv`, toCSV(allListings()), 'text/csv;charset=utf-8'),
-      json: () => download(`urbania-${stamp()}.json`, JSON.stringify(exportPayload(), null, 1), 'application/json'),
-      copy: () => { GM_setClipboard(JSON.stringify(exportPayload())); toast('JSON copiado. Pégalo en el dashboard (Importar → Pegar).', 'ok'); },
-      diag: () => diagnostics(),
-      cfg: () => q('.cfg').classList.toggle('on'),
-      clear: () => { if (confirm('¿Borrar todos los inmuebles guardados en Tampermonkey?')) { saveDB({ listings: {}, runs: [] }); refresh(); toast('Datos borrados', 'ok'); } },
-      open: () => window.open(cfg.dashboardUrl, 'urbania-dashboard'),
+      stop: () => { abortFlag = true; if (GM_getValue(CRAWL_KEY, null)) stopCrawl('Recorrido detenido.'); else toast('Deteniendo… El progreso queda guardado para reanudar.', 'ok'); },
+      min: () => wrap.classList.remove('open'),
+      cfg: () => (q('.cfg').classList.contains('on') ? q('.cfg').classList.remove('on') : openSettings()),
+      cfgClose: () => q('.cfg').classList.remove('on'),
+      save: () => {
+        readCfg();
+        try { new URL(cfg.dashboardUrl); } catch { return openSettings('La URL del tablero no es válida.'); }
+        saveCfg(); q('.cfg').classList.remove('on'); toast('Ajustes guardados.', 'ok'); injectBadges(true);
+      },
+      test: async () => {
+        readCfg();
+        const el = q('[data-k="testResult"]');
+        let u; try { u = new URL(cfg.dashboardUrl); } catch { el.className = 'hint bad'; el.textContent = 'URL no válida.'; return; }
+        el.className = 'hint'; el.textContent = 'Comprobando…';
+        const r = await checkDashboard(u.origin + '/');
+        el.className = 'hint ' + (r.ok ? 'ok' : 'bad');
+        el.textContent = r.ok ? (r.unknown ? 'No se pudo verificar, pero la URL parece accesible.' : 'Conexión correcta con el tablero.') : `Error: ${r.reason}.`;
+      },
+      backup: () => download(`urbania-respaldo-${stamp()}.json`, JSON.stringify(exportPayload()), 'application/json'),
+      diag: () => { diagnostics(); toast('Diagnóstico descargado.', 'ok'); },
+      clear: () => { if (confirm('¿Eliminar todos los avisos guardados en el capturador? El tablero conserva sus propios datos.')) { saveDB({ listings: {}, runs: [] }); GM_deleteValue(RESUME_KEY); injectBadges(true); refresh(); toast('Datos eliminados.', 'ok'); } },
     };
+    q('.fab').onclick = () => { wrap.classList.add('open'); refresh(); };
     root.addEventListener('click', (e) => {
       const b = e.target.closest('[data-a]'); if (!b) return;
       e.preventDefault();
@@ -1083,52 +1167,53 @@
     let tt;
     function toast(msg, kind) {
       const t = q('.toast'); t.textContent = msg; t.className = `toast on ${kind || ''}`;
-      clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 5200);
+      clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), kind === 'warn' ? 9000 : 5000);
     }
     function progress(msg, frac) {
       const p = q('.prog');
       if (msg == null) { p.classList.remove('on'); return; }
       wrap.classList.add('open');
       p.classList.add('on'); q('.prog .msg').textContent = msg; q('.bar i').style.width = Math.min(100, Math.round((frac || 0) * 100)) + '%';
+      dashProgress(msg, frac);
     }
-    function launch() {
-      const b = q('.launch'); b.classList.remove('fly'); void b.offsetWidth; b.classList.add('fly');
-      setTimeout(() => b.classList.remove('fly'), 1400);
+    function setBusy(on) {
+      for (const a of ['go', 'capture', 'send', 'qadd', 'qclear', 'clear']) { const b = q(`[data-a="${a}"]`); if (b) b.disabled = on; }
     }
+    function highlightSend() { wrap.classList.add('open'); q('[data-a="send"]').classList.add('pulse'); }
     function refresh() {
       const all = allListings();
-      const set = (k, v) => { const el = root.querySelector(`[data-k="${k}"]`); if (el) el.textContent = v; };
-      const fmt = (n) => n == null ? '–' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : Math.round(n);
-      set('page', findCards(document).cards.length);
-      set('total', all.length);
-      set('dist', new Set(all.map((l) => l.district).filter(Boolean)).size);
-      set('ppm', fmt(median(all.filter((l) => l.currency === 'PEN').map(ppm2))));
-      set('ppmu', fmt(median(all.filter((l) => l.currency === 'USD').map(ppm2))));
-      set('geo', all.filter((l) => l.lat).length);
+      const key = searchKey(location.href);
+      const total = readTotal(document);
+      const inSearch = all.filter((l) => l.searchUrl && searchKey(l.searchUrl) === key).length;
       const queue = GM_getValue(QUEUE_KEY, []);
       const qp = queue.filter((x) => !x.done).length;
-      set('queue', queue.length ? `${qp} pendiente${qp === 1 ? '' : 's'} / ${queue.length}` : '');
-      q('.fab .cnt').textContent = all.length > 999 ? '999+' : all.length;
+      set('total', fmt(all.length));
+      set('search', fmt(inSearch));
+      set('detail', fmt(all.filter((l) => l.detailScrapedAt && !l.detailError).length));
+      set('fab', fmt(all.length));
+      set('queue', queue.length ? `${qp} pendiente${qp === 1 ? '' : 's'} de ${queue.length}` : 'vacía');
+      set('goLabel', qp ? `Capturar cola (${qp}) y enviar` : 'Capturar todo y enviar');
+      const cards = findCards(document).cards.length;
+      q('[data-k="ctx"]').innerHTML = cards
+        ? `Búsqueda actual: <b>${total ? fmt(total) + ' resultados' : cards + ' avisos en esta página'}</b>. Se recorrerán todas las páginas${cfg.autoEnrich ? ' y sus fichas' : ''}.`
+        : 'Abre una página de resultados de búsqueda de urbania.pe para capturar.';
     }
-    return { toast, progress, refresh, launch };
+    return { toast, progress, refresh, setBusy, highlightSend, openSettings };
   })();
 
   /* =========================================================================
    * 10. ARRANQUE
    * ========================================================================= */
-  GM_registerMenuCommand('🚀 Enviar al dashboard', sendToDashboard);
-  GM_registerMenuCommand('⚙️ Configurar URL del dashboard', () => {
-    const v = prompt('URL de tu dashboard (Vercel):', cfg.dashboardUrl);
-    if (v) { cfg.dashboardUrl = v.trim().replace(/\/+$/, ''); saveCfg(); }
-  });
-  GM_registerMenuCommand('🧪 Descargar diagnóstico', diagnostics);
+  GM_registerMenuCommand('Abrir capturador', () => ui.refresh() || document.getElementById('urbania-intelligence').shadowRoot.querySelector('.fab').click());
+  GM_registerMenuCommand('Configurar URL del tablero', () => ui.openSettings());
 
   ui.refresh();
   if (GM_getValue(CRAWL_KEY, null)) crawlStep();
   else waitForCards(6000).then(() => { injectBadges(); ui.refresh(); });
 
-  // Re-inyecta badges cuando la página cambia (navegación SPA / scroll infinito)
   let mo;
-  new MutationObserver(() => { clearTimeout(mo); mo = setTimeout(() => { injectBadges(); ui.refresh(); }, 800); })
-    .observe(document.body, { childList: true, subtree: true });
+  new MutationObserver((muts) => {
+    if (muts.every((m) => [...m.addedNodes].every((n) => n.nodeType === 1 && n.classList && n.classList.contains('ui-badge')))) return;
+    clearTimeout(mo); mo = setTimeout(() => { injectBadges(); ui.refresh(); }, 800);
+  }).observe(document.body, { childList: true, subtree: true });
 })();

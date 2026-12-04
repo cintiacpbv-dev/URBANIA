@@ -114,3 +114,61 @@ export function fmtMoney(v, cur = state.currency, compact = false) {
 }
 export const fmtNum = (v, d = 0) => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('es-PE', { maximumFractionDigits: d, minimumFractionDigits: d }));
 export const fmtPct = (v, d = 0) => (v == null ? '–' : `${v > 0 ? '+' : ''}${(v * 100).toFixed(d)}%`);
+
+/* ------------------------------------------------------------------ clasificación */
+export const POSITION = [
+  { key: 'opp', label: 'Oportunidad', test: (d) => d <= -0.15 },
+  { key: 'below', label: 'Bajo mercado', test: (d) => d > -0.15 && d <= -0.05 },
+  { key: 'market', label: 'En mercado', test: (d) => d > -0.05 && d < 0.05 },
+  { key: 'above', label: 'Sobre mercado', test: (d) => d >= 0.05 && d < 0.15 },
+  { key: 'high', label: 'Muy sobre mercado', test: (d) => d >= 0.15 },
+];
+export const TIERS = ['Económico', 'Medio', 'Medio-alto', 'Premium'];
+export const FRESHNESS = [
+  { label: 'Nuevo (≤ 7 días)', max: 7 }, { label: 'Reciente (8–30)', max: 30 },
+  { label: 'Activo (31–90)', max: 90 }, { label: 'Estancado (> 90)', max: Infinity },
+];
+export const SIZES = [
+  { label: '< 50 m²', max: 50 }, { label: '50–80 m²', max: 80 }, { label: '80–120 m²', max: 120 },
+  { label: '120–200 m²', max: 200 }, { label: '> 200 m²', max: Infinity },
+];
+
+/**
+ * Clasifica cada aviso en: posición frente a comparables, segmento de precio (cuartil de precio/m²
+ * dentro de su operación y tipo), tamaño, frescura y dormitorios. Devuelve un Map id → clase.
+ */
+export function classify(universe) {
+  const med = comparableMedians(universe);
+  const tierCuts = new Map();
+  const byOT = new Map();
+  for (const l of universe) {
+    const v = ppm2(l); if (!v) continue;
+    const k = `${l.operation}|${l.propertyType}`;
+    if (!byOT.has(k)) byOT.set(k, []);
+    byOT.get(k).push(v);
+  }
+  for (const [k, arr] of byOT) {
+    const s = arr.sort((a, b) => a - b);
+    tierCuts.set(k, s.length >= 8 ? [quantile(s, 0.25), quantile(s, 0.5), quantile(s, 0.75)] : null);
+  }
+  const out = new Map();
+  for (const l of universe) {
+    const v = ppm2(l);
+    const g = med.get(groupKey(l));
+    const diff = v && g && g.n >= 5 ? (v - g.median) / g.median : null;
+    const pos = diff == null ? null : POSITION.find((p) => p.test(diff));
+    const cuts = tierCuts.get(`${l.operation}|${l.propertyType}`);
+    const tier = v && cuts ? TIERS[cuts.filter((c) => v > c).length] : null;
+    const a = area(l);
+    out.set(l.id, {
+      diff,
+      position: pos ? pos.label : 'Sin comparables',
+      positionKey: pos ? pos.key : 'none',
+      tier: tier || 'Sin dato',
+      size: a ? SIZES.find((s) => a < s.max).label : 'Sin dato',
+      freshness: l.postedDays != null ? FRESHNESS.find((f) => l.postedDays <= f.max).label : 'Sin dato',
+      beds: l.bedrooms == null ? 'Sin dato' : l.bedrooms === 0 ? 'Estudio' : l.bedrooms >= 4 ? '4+ dorm.' : `${l.bedrooms} dorm.`,
+    });
+  }
+  return out;
+}

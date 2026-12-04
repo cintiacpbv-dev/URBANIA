@@ -1,5 +1,5 @@
 // Exportaciones: Excel multi-hoja, CSV, JSON, PDF (impresión), PNG de gráficos y resumen para WhatsApp.
-import { state, price, ppm2, area, maint, stats, fmtMoney, fmtNum, fmtPct, findDeals } from './analytics.js';
+import { state, price, ppm2, area, maint, stats, fmtMoney, fmtNum, fmtPct, findDeals, classify } from './analytics.js';
 
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
@@ -19,9 +19,9 @@ function loadScript(src) {
   });
 }
 
-export function rowsFor(listings) {
+export function rowsFor(listings, cls = new Map()) {
   const c = state.currency;
-  return listings.map((l) => ({
+  return listings.map((l) => { const k = cls.get(l.id) || {}; return {
     ID: l.id,
     Operación: l.operation,
     Tipo: l.propertyType,
@@ -49,8 +49,13 @@ export function rowsFor(listings) {
     'Primera captura': l.firstSeen,
     'Última captura': l.lastSeen,
     'Cambios de precio': Math.max(0, (l.history || []).length - 1),
+    'Posición vs. mercado': k.position || null,
+    'Dif. vs. comparables %': k.diff == null ? null : +(k.diff * 100).toFixed(1),
+    'Segmento de precio': k.tier || null,
+    'Tamaño': k.size || null,
+    'Antigüedad del aviso': k.freshness || null,
     URL: l.url,
-  }));
+  }; });
 }
 const round = (v) => (v == null ? null : Math.round(v));
 
@@ -61,8 +66,8 @@ function csv(rows) {
   return '﻿' + [cols.join(','), ...rows.map((r) => cols.map((k) => esc(r[k])).join(','))].join('\n');
 }
 
-export function exportCSV(listings) {
-  download(`urbania-inventario-${stamp()}.csv`, csv(rowsFor(listings)), 'text/csv;charset=utf-8');
+export function exportCSV(listings, cls) {
+  download(`urbania-inventario-${stamp()}.csv`, csv(rowsFor(listings, cls)), 'text/csv;charset=utf-8');
 }
 export function exportJSON(ds, listings) {
   const payload = { kind: 'URBANIA_EXPORT', exportedAt: new Date().toISOString(), currency: state.currency, fx: state.fx, listings, runs: ds.runs || [] };
@@ -78,7 +83,7 @@ export function districtSummary(listings) {
   }).sort((a, b) => b.n - a.n);
 }
 
-export async function exportXLSX(listings, universe, thr) {
+export async function exportXLSX(listings, universe, thr, cls = classify(universe)) {
   await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
   const XLSX = window.XLSX;
   const c = state.currency;
@@ -99,7 +104,24 @@ export async function exportXLSX(listings, universe, thr) {
     { Métrica: 'Tipo de cambio usado (PEN/USD)', Valor: state.fx },
     { Métrica: 'Generado', Valor: new Date().toLocaleString('es-PE') },
   ], [36, 18]);
-  add('Inventario', rowsFor(listings), [12, 10, 14, 40, 18, 10, 30, 14, 8, 14, 10, 10, 10, 14, 8, 8, 8, 10, 14, 24, 10, 8, 10, 10, 22, 22, 10, 50]);
+  add('Inventario', rowsFor(listings, cls), [12, 10, 14, 40, 18, 10, 30, 14, 8, 14, 10, 10, 10, 14, 8, 8, 8, 10, 14, 24, 10, 8, 10, 10, 22, 22, 10, 18, 12, 14, 12, 18, 50]);
+  // Hoja de clasificación: conteos por cada dimensión
+  const dims = [['Posición vs. mercado', 'position'], ['Segmento de precio', 'tier'], ['Tamaño', 'size'], ['Antigüedad del aviso', 'freshness'], ['Dormitorios', 'beds']];
+  const classRows = [];
+  for (const [name, key] of dims) {
+    const m = new Map();
+    for (const l of listings) { const v = (cls.get(l.id) || {})[key] || 'Sin dato'; if (!m.has(v)) m.set(v, []); m.get(v).push(l); }
+    for (const [v, arr] of [...m.entries()].sort((a, b) => b[1].length - a[1].length)) {
+      classRows.push({ Dimensión: name, Categoría: v, Avisos: arr.length, 'Participación %': +(arr.length / listings.length * 100).toFixed(1), [`Precio mediano (${c})`]: round(stats(arr.map(price)).median), [`Precio/m² mediano (${c})`]: round(stats(arr.map(ppm2)).median) });
+    }
+  }
+  add('Clasificación', classRows, [22, 22, 10, 14, 18, 20]);
+  const matrix = new Map();
+  for (const l of listings) { const k = `${l.operation || '—'}|${l.propertyType || '—'}`; if (!matrix.has(k)) matrix.set(k, []); matrix.get(k).push(l); }
+  add('Tipo x operación', [...matrix.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, arr]) => ({
+    Operación: k.split('|')[0], Tipo: k.split('|')[1], Avisos: arr.length,
+    [`Precio mediano (${c})`]: round(stats(arr.map(price)).median), [`Precio/m² mediano (${c})`]: round(stats(arr.map(ppm2)).median), 'Área mediana m²': round(stats(arr.map(area)).median),
+  })), [12, 18, 10, 18, 20, 14]);
   add('Distritos', districtSummary(listings).map((d) => ({
     Distrito: d.district, Avisos: d.n, 'Participación %': +(d.share * 100).toFixed(1),
     [`Precio mediano (${c})`]: round(d.priceMedian), [`Precio/m² mediano (${c})`]: round(d.ppm2Median),
@@ -124,25 +146,26 @@ export function exportPNGs(charts) {
   }
 }
 
-export function whatsappSummary(listings, universe, thr, filtersLabel) {
+export function clientSummary(listings, universe, thr, filtersLabel) {
   const pp = stats(listings.map(ppm2)), pr = stats(listings.map(price)), ar = stats(listings.map(area));
   const deals = findDeals(listings, universe, thr).slice(0, 3);
-  const top = districtSummary(listings).filter((d) => d.ppm2Median).slice(0, 5);
+  const top = districtSummary(listings).filter((d) => d.ppm2Median).slice(0, 6);
   const lines = [
-    `🏙️ *Radar de mercado · ${new Date().toLocaleDateString('es-PE')}*`,
-    filtersLabel ? `_${filtersLabel}_` : null,
+    `Resumen de mercado – ${new Date().toLocaleDateString('es-PE', { day: 'numeric', month: 'long', year: 'numeric' })}`,
+    filtersLabel || null,
     '',
-    `📦 Avisos analizados: *${fmtNum(listings.length)}*`,
-    `💰 Precio mediano: *${fmtMoney(pr.median)}*`,
-    `📐 Precio/m² mediano: *${fmtMoney(pp.median)}* (rango típico ${fmtMoney(pp.p25)} – ${fmtMoney(pp.p75)})`,
-    `🏠 Área mediana: *${fmtNum(ar.median)} m²*`,
+    `Avisos analizados: ${fmtNum(listings.length)}`,
+    `Precio mediano: ${fmtMoney(pr.median)}`,
+    `Precio por m² (mediana): ${fmtMoney(pp.median)} — rango típico ${fmtMoney(pp.p25)} a ${fmtMoney(pp.p75)}`,
+    `Área mediana: ${fmtNum(ar.median)} m²`,
     '',
-    '*Precio/m² por distrito*',
-    ...top.map((d) => `• ${d.district}: ${fmtMoney(d.ppm2Median)} (${d.n} avisos)`),
+    'Precio por m² según distrito:',
+    ...top.map((d) => `- ${d.district}: ${fmtMoney(d.ppm2Median)} (${d.n} avisos)`),
   ];
   if (deals.length) {
-    lines.push('', '*🎯 Oportunidades destacadas*');
-    for (const { l, diff } of deals) lines.push(`• ${l.title} — ${fmtMoney(price(l))} (${fmtPct(diff)} vs. mercado)\n  ${l.url}`);
+    lines.push('', 'Inmuebles por debajo del valor de mercado:');
+    for (const { l, diff } of deals) lines.push(`- ${l.title}: ${fmtMoney(price(l))} (${fmtPct(diff)} frente a comparables)${l.url ? `\n  ${l.url}` : ''}`);
   }
+  lines.push('', 'Fuente: avisos publicados en urbania.pe. Valores de oferta, referenciales.');
   return lines.filter((x) => x !== null).join('\n');
 }
