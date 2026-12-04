@@ -35,7 +35,7 @@ const toRow = (l, owner) => ({
   age_years: int(l.ageYears), district: l.district, city: l.city, address: l.address, lat: l.lat, lng: l.lng,
   publisher: l.publisher, posted_days: int(l.postedDays), is_development: !!l.isDevelopment, images: (l.images || []).slice(0, 8),
   description: (l.description || '').slice(0, 3000), first_seen: l.firstSeen, last_seen: l.lastSeen,
-  raw: { history: l.history || [], amenities: l.amenities || null, views: l.views ?? null },
+  raw: { history: l.history || [], amenities: l.amenities || null, views: l.views ?? null, province: l.province || null, department: l.department || null, neighborhood: l.neighborhood || null },
 });
 const int = (v) => (v == null ? null : Math.round(v));
 
@@ -46,6 +46,7 @@ const fromRow = (r) => ({
   address: r.address, lat: r.lat, lng: r.lng, publisher: r.publisher, postedDays: r.posted_days, isDevelopment: r.is_development,
   images: r.images || [], description: r.description, firstSeen: r.first_seen, lastSeen: r.last_seen,
   history: (r.raw && r.raw.history) || [],
+  province: r.raw && r.raw.province, department: r.raw && r.raw.department, neighborhood: r.raw && r.raw.neighborhood,
 });
 
 export async function push(listings, onProgress) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urbania Intelligence · Capturador
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      2.1.0
+// @version      2.3.0
 // @description  Captura todos los avisos de una búsqueda de urbania.pe (precios, áreas, ubicación, anunciante) y los envía clasificados al tablero de Urbania Intelligence.
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
@@ -29,7 +29,7 @@
    * 0. CONFIGURACIÓN
    * ========================================================================= */
   // La versión sale de la cabecera (@version), que GitHub Actions incrementa en cada cambio.
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.1.0';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.3.0';
   // Fuente de actualizaciones: el archivo en la rama principal de GitHub.
   const UPDATE_URL = 'https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js';
   const UPDATE_KEY = 'ui_update_v1';
@@ -46,6 +46,46 @@
     autoEnrich: false,     // abrir las fichas automáticamente al terminar una captura
     showBadges: true,      // insertar badges de precio/m² sobre cada aviso
   };
+
+  /* =========================================================================
+   * 0b. CATÁLOGO DE UBIGEO (INEI): departamento → provincia → distritos.
+   * Sirve para reconocer el distrito real de cada aviso (aunque la tarjeta diga
+   * "Chacarilla del Estanque, Santiago de Surco") y para recorrer una provincia.
+   * ========================================================================= */
+  const UBIGEO_RAW = 'AMAZONAS>CHACHAPOYAS:CHACHAPOYAS|ASUNCION|BALSAS|CHETO|CHILIQUIN|CHUQUIBAMBA|GRANADA|HUANCAS|LA JALCA|LEIMEBAMBA|LEVANTO|MAGDALENA|MARISCAL CASTILLA|MOLINOPAMPA|MONTEVIDEO|OLLEROS|QUINJALCA|SAN FRANCISCO DE DAGUAS|SAN ISIDRO DE MAINO|SOLOCO|SONCHE;BAGUA:BAGUA|ARAMANGO|COPALLIN|EL PARCO|IMAZA|LA PECA;BONGARA:JUMBILLA|CHISQUILLA|CHURUJA|COROSHA|CUISPES|FLORIDA|JAZAN|RECTA|SAN CARLOS|SHIPASBAMBA|VALERA|YAMBRASBAMBA;CONDORCANQUI:NIEVA|EL CENEPA|RIO SANTIAGO;LUYA:LAMUD|CAMPORREDONDO|COCABAMBA|COLCAMAR|CONILA|INGUILPATA|LONGUITA|LONYA CHICO|LUYA|LUYA VIEJO|MARIA|OCALLI|OCUMAL|PISUQUIA|PROVIDENCIA|SAN CRISTOBAL|SAN FRANCISCO DEL YESO|SAN JERONIMO|SAN JUAN DE LOPECANCHA|SANTA CATALINA|SANTO TOMAS|TINGO|TRITA;RODRIGUEZ DE MENDOZA:SAN NICOLAS|CHIRIMOTO|COCHAMAL|HUAMBO|LIMABAMBA|LONGAR|MARISCAL BENAVIDES|MILPUC|OMIA|SANTA ROSA|TOTORA|VISTA ALEGRE;UTCUBAMBA:BAGUA GRANDE|CAJARURO|CUMBA|EL MILAGRO|JAMALCA|LONYA GRANDE|YAMON~ANCASH>HUARAZ:HUARAZ|COCHABAMBA|COLCABAMBA|HUANCHAY|INDEPENDENCIA|JANGAS|LA LIBERTAD|OLLEROS|PAMPAS|PARIACOTO|PIRA|TARICA;AIJA:AIJA|CORIS|HUACLLAN|LA MERCED|SUCCHA;ANTONIO RAYMONDI:LLAMELLIN|ACZO|CHACCHO|CHINGAS|MIRGAS|SAN JUAN DE RONTOY;ASUNCION:CHACAS|ACOCHACA;BOLOGNESI:CHIQUIAN|ABELARDO PARDO LEZAMETA|ANTONIO RAYMONDI|AQUIA|CAJACAY|CANIS|COLQUIOC|HUALLANCA|HUASTA|HUAYLLACAYAN|LA PRIMAVERA|MANGAS|PACLLON|SAN MIGUEL DE CORPANQUI|TICLLOS;CARHUAZ:CARHUAZ|ACOPAMPA|AMASHCA|ANTA|ATAQUERO|MARCARA|PARIAHUANCA|SAN MIGUEL DE ACO|SHILLA|TINCO|YUNGAR;CARLOS FERMIN FITZCARRALD:SAN LUIS|SAN NICOLAS|YAUYA;CASMA:CASMA|BUENA VISTA ALTA|COMANDANTE NOEL|YAUTAN;CORONGO:CORONGO|ACO|BAMBAS|CUSCA|LA PAMPA|YANAC|YUPAN;HUARI:HUARI|ANRA|CAJAY|CHAVIN DE HUANTAR|HUACACHI|HUACCHIS|HUACHIS|HUANTAR|MASIN|PAUCAS|PONTO|RAHUAPAMPA|RAPAYAN|SAN MARCOS|SAN PEDRO DE CHANA|UCO;HUARMEY:HUARMEY|COCHAPETI|CULEBRAS|HUAYAN|MALVAS;HUAYLAS:CARAZ|HUALLANCA|HUATA|HUAYLAS|MATO|PAMPAROMAS|PUEBLO LIBRE|SANTA CRUZ|SANTO TORIBIO|YURACMARCA;MARISCAL LUZURIAGA:PISCOBAMBA|CASCA|ELEAZAR GUZMAN BARRON|FIDEL OLIVAS ESCUDERO|LLAMA|LLUMPA|LUCMA|MUSGA;OCROS:OCROS|ACAS|CAJAMARQUILLA|CARHUAPAMPA|COCHAS|CONGAS|LLIPA|SAN CRISTOBAL DE RAJAN|SAN PEDRO|SANTIAGO DE CHILCAS;PALLASCA:CABANA|BOLOGNESI|CONCHUCOS|HUACASCHUQUE|HUANDOVAL|LACABAMBA|LLAPO|PALLASCA|PAMPAS|SANTA ROSA|TAUCA;POMABAMBA:POMABAMBA|HUAYLLAN|PAROBAMBA|QUINUABAMBA;RECUAY:RECUAY|CATAC|COTAPARACO|HUAYLLAPAMPA|LLACLLIN|MARCA|PAMPAS CHICO|PARARIN|TAPACOCHA|TICAPAMPA;SANTA:CHIMBOTE|CACERES DEL PERU|COISHCO|MACATE|MORO|NEPEÑA|SAMANCO|SANTA|NUEVO CHIMBOTE;SIHUAS:SIHUAS|ACOBAMBA|ALFONSO UGARTE|CASHAPAMPA|CHINGALPO|HUAYLLABAMBA|QUICHES|RAGASH|SAN JUAN|SICSIBAMBA;YUNGAY:YUNGAY|CASCAPARA|MANCOS|MATACOTO|QUILLO|RANRAHIRCA|SHUPLUY|YANAMA~APURIMAC>ABANCAY:ABANCAY|CHACOCHE|CIRCA|CURAHUASI|HUANIPACA|LAMBRAMA|PICHIRHUA|SAN PEDRO DE CACHORA|TAMBURCO;ANDAHUAYLAS:ANDAHUAYLAS|ANDARAPA|CHIARA|HUANCARAMA|HUANCARAY|HUAYANA|KISHUARA|PACOBAMBA|PACUCHA|PAMPACHIRI|POMACOCHA|SAN ANTONIO DE CACHI|SAN JERONIMO|SAN MIGUEL DE CHACCRAMPA|SANTA MARIA DE CHICMO|TALAVERA|TUMAY HUARACA|TURPO|KAQUIABAMBA|JOSE MARIA ARGUEDAS;ANTABAMBA:ANTABAMBA|EL ORO|HUAQUIRCA|JUAN ESPINOZA MEDRANO|OROPESA|PACHACONAS|SABAINO;AYMARAES:CHALHUANCA|CAPAYA|CARAYBAMBA|CHAPIMARCA|COLCABAMBA|COTARUSE|HUAYLLO|JUSTO APU SAHUARAURA|LUCRE|POCOHUANCA|SAN JUAN DE CHACÑA|SAÑAYCA|SORAYA|TAPAIRIHUA|TINTAY|TORAYA|YANACA;COTABAMBAS:TAMBOBAMBA|COTABAMBAS|COYLLURQUI|HAQUIRA|MARA|CHALLHUAHUACHO;CHINCHEROS:CHINCHEROS|ANCO-HUALLO|COCHARCAS|HUACCANA|OCOBAMBA|ONGOY|URANMARCA|RANRACANCHA|ROCCHACC|EL PORVENIR|LOS CHANKAS|AHUAYRO;GRAU:CHUQUIBAMBILLA|CURPAHUASI|GAMARRA|HUAYLLATI|MAMARA|MICAELA BASTIDAS|PATAYPAMPA|PROGRESO|SAN ANTONIO|SANTA ROSA|TURPAY|VILCABAMBA|VIRUNDO|CURASCO~AREQUIPA>AREQUIPA:AREQUIPA|ALTO SELVA ALEGRE|CAYMA|CERRO COLORADO|CHARACATO|CHIGUATA|JACOBO HUNTER|LA JOYA|MARIANO MELGAR|MIRAFLORES|MOLLEBAYA|PAUCARPATA|POCSI|POLOBAYA|QUEQUEÑA|SABANDIA|SACHACA|SAN JUAN DE SIGUAS|SAN JUAN DE TARUCANI|SANTA ISABEL DE SIGUAS|SANTA RITA DE SIGUAS|SOCABAYA|TIABAYA|UCHUMAYO|VITOR|YANAHUARA|YARABAMBA|YURA|JOSE LUIS BUSTAMANTE Y RIVERO;CAMANA:CAMANA|JOSE MARIA QUIMPER|MARIANO NICOLAS VALCARCEL|MARISCAL CACERES|NICOLAS DE PIEROLA|OCOÑA|QUILCA|SAMUEL PASTOR;CARAVELI:CARAVELI|ACARI|ATICO|ATIQUIPA|BELLA UNION|CAHUACHO|CHALA|CHAPARRA|HUANUHUANU|JAQUI|LOMAS|QUICACHA|YAUCA;CASTILLA:APLAO|ANDAGUA|AYO|CHACHAS|CHILCAYMARCA|CHOCO|HUANCARQUI|MACHAGUAY|ORCOPAMPA|PAMPACOLCA|TIPAN|UÑON|URACA|VIRACO;CAYLLOMA:CHIVAY|ACHOMA|CABANACONDE|CALLALLI|CAYLLOMA|COPORAQUE|HUAMBO|HUANCA|ICHUPAMPA|LARI|LLUTA|MACA|MADRIGAL|SAN ANTONIO DE CHUCA|SIBAYO|TAPAY|TISCO|TUTI|YANQUE|MAJES;CONDESUYOS:CHUQUIBAMBA|ANDARAY|CAYARANI|CHICHAS|IRAY|RIO GRANDE|SALAMANCA|YANAQUIHUA;ISLAY:MOLLENDO|COCACHACRA|DEAN VALDIVIA|ISLAY|MEJIA|PUNTA DE BOMBON;LA UNION:COTAHUASI|ALCA|CHARCANA|HUAYNACOTAS|PAMPAMARCA|PUYCA|QUECHUALLA|SAYLA|TAURIA|TOMEPAMPA|TORO~AYACUCHO>HUAMANGA:AYACUCHO|ACOCRO|ACOS VINCHOS|CARMEN ALTO|CHIARA|OCROS|PACAYCASA|QUINUA|SAN JOSE DE TICLLAS|SAN JUAN BAUTISTA|SANTIAGO DE PISCHA|SOCOS|TAMBILLO|VINCHOS|JESUS NAZARENO|ANDRES AVELINO CACERES DORREGARAY;CANGALLO:CANGALLO|CHUSCHI|LOS MOROCHUCOS|MARIA PARADO DE BELLIDO|PARAS|TOTOS;HUANCA SANCOS:SANCOS|CARAPO|SACSAMARCA|SANTIAGO DE LUCANAMARCA;HUANTA:HUANTA|AYAHUANCO|HUAMANGUILLA|IGUAIN|LURICOCHA|SANTILLANA|SIVIA|LLOCHEGUA|CANAYRE|UCHURACCAY|PUCACOLPA|CHACA|PUTIS;LA MAR:SAN MIGUEL|ANCO|AYNA|CHILCAS|CHUNGUI|LUIS CARRANZA|SANTA ROSA|TAMBO|SAMUGARI|ANCHIHUAY|ORONCCOY|UNION PROGRESO|RIO MAGDALENA|NINABAMBA|PATIBAMBA;LUCANAS:PUQUIO|AUCARA|CABANA|CARMEN SALCEDO|CHAVIÑA|CHIPAO|HUAC-HUAS|LARAMATE|LEONCIO PRADO|LLAUTA|LUCANAS|OCAÑA|OTOCA|SAISA|SAN CRISTOBAL|SAN JUAN|SAN PEDRO|SAN PEDRO DE PALCO|SANCOS|SANTA ANA DE HUAYCAHUACHO|SANTA LUCIA;PARINACOCHAS:CORACORA|CHUMPI|CORONEL CASTAÑEDA|PACAPAUSA|PULLO|PUYUSCA|SAN FRANCISCO DE RAVACAYCO|UPAHUACHO;PAUCAR DEL SARA SARA:PAUSA|COLTA|CORCULLA|LAMPA|MARCABAMBA|OYOLO|PARARCA|SAN JAVIER DE ALPABAMBA|SAN JOSE DE USHUA|SARA SARA;SUCRE:QUEROBAMBA|BELEN|CHALCOS|CHILCAYOC|HUACAÑA|MORCOLLA|PAICO|SAN PEDRO DE LARCAY|SAN SALVADOR DE QUIJE|SANTIAGO DE PAUCARAY|SORAS;VICTOR FAJARDO:HUANCAPI|ALCAMENCA|APONGO|ASQUIPATA|CANARIA|CAYARA|COLCA|HUAMANQUIQUIA|HUANCARAYLLA|HUAYA|SARHUA|VILCANCHOS;VILCAS HUAMAN:VILCAS HUAMAN|ACCOMARCA|CARHUANCA|CONCEPCION|HUAMBALPA|INDEPENDENCIA|SAURAMA|VISCHONGO~CAJAMARCA>CAJAMARCA:CAJAMARCA|ASUNCION|CHETILLA|COSPAN|ENCAÑADA|JESUS|LLACANORA|LOS BAÑOS DEL INCA|MAGDALENA|MATARA|NAMORA|SAN JUAN;CAJABAMBA:CAJABAMBA|CACHACHI|CONDEBAMBA|SITACOCHA;CELENDIN:CELENDIN|CHUMUCH|CORTEGANA|HUASMIN|JORGE CHAVEZ|JOSE GALVEZ|MIGUEL IGLESIAS|OXAMARCA|SOROCHUCO|SUCRE|UTCO|LA LIBERTAD DE PALLAN;CHOTA:CHOTA|ANGUIA|CHADIN|CHIGUIRIP|CHIMBAN|CHOROPAMPA|COCHABAMBA|CONCHAN|HUAMBOS|LAJAS|LLAMA|MIRACOSTA|PACCHA|PION|QUEROCOTO|SAN JUAN DE LICUPIS|TACABAMBA|TOCMOCHE|CHALAMARCA;CONTUMAZA:CONTUMAZA|CHILETE|CUPISNIQUE|GUZMANGO|SAN BENITO|SANTA CRUZ DE TOLEDO|TANTARICA|YONAN;CUTERVO:CUTERVO|CALLAYUC|CHOROS|CUJILLO|LA RAMADA|PIMPINGOS|QUEROCOTILLO|SAN ANDRES DE CUTERVO|SAN JUAN DE CUTERVO|SAN LUIS DE LUCMA|SANTA CRUZ|SANTO DOMINGO DE LA CAPILLA|SANTO TOMAS|SOCOTA|TORIBIO CASANOVA;HUALGAYOC:BAMBAMARCA|CHUGUR|HUALGAYOC;JAEN:JAEN|BELLAVISTA|CHONTALI|COLASAY|HUABAL|LAS PIRIAS|POMAHUACA|PUCARA|SALLIQUE|SAN FELIPE|SAN JOSE DEL ALTO|SANTA ROSA;SAN IGNACIO:SAN IGNACIO|CHIRINOS|HUARANGO|LA COIPA|NAMBALLE|SAN JOSE DE LOURDES|TABACONAS;SAN MARCOS:PEDRO GALVEZ|CHANCAY|EDUARDO VILLANUEVA|GREGORIO PITA|ICHOCAN|JOSE MANUEL QUIROZ|JOSE SABOGAL;SAN MIGUEL:SAN MIGUEL|BOLIVAR|CALQUIS|CATILLUC|EL PRADO|LA FLORIDA|LLAPA|NANCHOC|NIEPOS|SAN GREGORIO|SAN SILVESTRE DE COCHAN|TONGOD|UNION AGUA BLANCA;SAN PABLO:SAN PABLO|SAN BERNARDINO|SAN LUIS|TUMBADEN;SANTA CRUZ:SANTA CRUZ|ANDABAMBA|CATACHE|CHANCAYBAÑOS|LA ESPERANZA|NINABAMBA|PULAN|SAUCEPAMPA|SEXI|UTICYACU|YAUYUCAN~CALLAO>CALLAO:CALLAO|BELLAVISTA|CARMEN DE LA LEGUA REYNOSO|LA PERLA|LA PUNTA|VENTANILLA|MI PERU~CUSCO>CUSCO:CUSCO|CCORCA|POROY|SAN JERONIMO|SAN SEBASTIAN|SANTIAGO|SAYLLA|WANCHAQ;ACOMAYO:ACOMAYO|ACOPIA|ACOS|MOSOC LLACTA|POMACANCHI|RONDOCAN|SANGARARA;ANTA:ANTA|ANCAHUASI|CACHIMAYO|CHINCHAYPUJIO|HUAROCONDO|LIMATAMBO|MOLLEPATA|PUCYURA|ZURITE;CALCA:CALCA|COYA|LAMAY|LARES|PISAC|SAN SALVADOR|TARAY|YANATILE;CANAS:YANAOCA|CHECCA|KUNTURKANKI|LANGUI|LAYO|PAMPAMARCA|QUEHUE|TUPAC AMARU;CANCHIS:SICUANI|CHECACUPE|COMBAPATA|MARANGANI|PITUMARCA|SAN PABLO|SAN PEDRO|TINTA;CHUMBIVILCAS:SANTO TOMAS|CAPACMARCA|CHAMACA|COLQUEMARCA|LIVITACA|LLUSCO|QUIÑOTA|VELILLE;ESPINAR:ESPINAR|CONDOROMA|COPORAQUE|OCORURO|PALLPATA|PICHIGUA|SUYCKUTAMBO|ALTO PICHIGUA;LA CONVENCION:SANTA ANA|ECHARATE|HUAYOPATA|MARANURA|OCOBAMBA|QUELLOUNO|QUIMBIRI|SANTA TERESA|VILCABAMBA|PICHARI|INKAWASI|VILLA VIRGEN|VILLA KINTIARINA|MEGANTONI|KUMPIRUSHIATO|CIELO PUNCO|MANITEA|UNION ASHÁNINKA;PARURO:PARURO|ACCHA|CCAPI|COLCHA|HUANOQUITE|OMACHA|PACCARITAMBO|PILLPINTO|YAURISQUE;PAUCARTAMBO:PAUCARTAMBO|CAICAY|CHALLABAMBA|COLQUEPATA|HUANCARANI|KOSÑIPATA;QUISPICANCHI:URCOS|ANDAHUAYLILLAS|CAMANTI|CCARHUAYO|CCATCA|CUSIPATA|HUARO|LUCRE|MARCAPATA|OCONGATE|OROPESA|QUIQUIJANA;URUBAMBA:URUBAMBA|CHINCHERO|HUAYLLABAMBA|MACHUPICCHU|MARAS|OLLANTAYTAMBO|YUCAY~HUANCAVELICA>HUANCAVELICA:HUANCAVELICA|ACOBAMBILLA|ACORIA|CONAYCA|CUENCA|HUACHOCOLPA|HUAYLLAHUARA|IZCUCHACA|LARIA|MANTA|MARISCAL CACERES|MOYA|NUEVO OCCORO|PALCA|PILCHACA|VILCA|YAULI|ASCENSION|HUANDO;ACOBAMBA:ACOBAMBA|ANDABAMBA|ANTA|CAJA|MARCAS|PAUCARA|POMACOCHA|ROSARIO;ANGARAES:LIRCAY|ANCHONGA|CALLANMARCA|CCOCHACCASA|CHINCHO|CONGALLA|HUANCA-HUANCA|HUAYLLAY GRANDE|JULCAMARCA|SAN ANTONIO DE ANTAPARCO|SANTO TOMAS DE PATA|SECCLLA;CASTROVIRREYNA:CASTROVIRREYNA|ARMA|AURAHUA|CAPILLAS|CHUPAMARCA|COCAS|HUACHOS|HUAMATAMBO|MOLLEPAMPA|SAN JUAN|SANTA ANA|TANTARA|TICRAPO;CHURCAMPA:CHURCAMPA|ANCO|CHINCHIHUASI|EL CARMEN|LA MERCED|LOCROJA|PAUCARBAMBA|SAN MIGUEL DE MAYOCC|SAN PEDRO DE CORIS|PACHAMARCA|COSME;HUAYTARA:HUAYTARA|AYAVI|CORDOVA|HUAYACUNDO ARMA|LARAMARCA|OCOYO|PILPICHACA|QUERCO|QUITO-ARMA|SAN ANTONIO DE CUSICANCHA|SAN FRANCISCO DE SANGAYAICO|SAN ISIDRO|SANTIAGO DE CHOCORVOS|SANTIAGO DE QUIRAHUARA|SANTO DOMINGO DE CAPILLAS|TAMBO;TAYACAJA:PAMPAS|ACOSTAMBO|ACRAQUIA|AHUAYCHA|COLCABAMBA|DANIEL HERNANDEZ|HUACHOCOLPA|HUARIBAMBA|ÑAHUIMPUQUIO|PAZOS|QUISHUAR|SALCABAMBA|SALCAHUASI|SAN MARCOS DE ROCCHAC|SURCUBAMBA|TINTAY PUNCU|QUICHUAS|ANDAYMARCA|ROBLE|PICHOS|SANTIAGO DE TUCUMA|LAMBRAS|COCHABAMBA~HUANUCO>HUANUCO:HUANUCO|AMARILIS|CHINCHAO|CHURUBAMBA|MARGOS|QUISQUI|SAN FRANCISCO DE CAYRAN|SAN PEDRO DE CHAULAN|SANTA MARIA DEL VALLE|YARUMAYO|PILLCO MARCA|YACUS|SAN PABLO DE PILLAO;AMBO:AMBO|CAYNA|COLPAS|CONCHAMARCA|HUACAR|SAN FRANCISCO|SAN RAFAEL|TOMAY KICHWA;DOS DE MAYO:LA UNION|CHUQUIS|MARIAS|PACHAS|QUIVILLA|RIPAN|SHUNQUI|SILLAPATA|YANAS;HUACAYBAMBA:HUACAYBAMBA|CANCHABAMBA|COCHABAMBA|PINRA;HUAMALIES:LLATA|ARANCAY|CHAVIN DE PARIARCA|JACAS GRANDE|JIRCAN|MIRAFLORES|MONZON|PUNCHAO|PUÑOS|SINGA|TANTAMAYO;LEONCIO PRADO:RUPA-RUPA|DANIEL ALOMIAS ROBLES|HERMILIO VALDIZAN|JOSE CRESPO Y CASTILLO|LUYANDO|MARIANO DAMASO BERAUN|PUCAYACU|CASTILLO GRANDE|PUEBLO NUEVO|SANTO DOMINGO DE ANDA;MARAÑON:HUACRACHUCO|CHOLON|SAN BUENAVENTURA|LA MORADA|SANTA ROSA DE ALTO YANAJANCA;PACHITEA:PANAO|CHAGLLA|MOLINO|UMARI;PUERTO INCA:PUERTO INCA|CODO DEL POZUZO|HONORIA|TOURNAVISTA|YUYAPICHIS;LAURICOCHA:JESUS|BAÑOS|JIVIA|QUEROPALCA|RONDOS|SAN FRANCISCO DE ASIS|SAN MIGUEL DE CAURI;YAROWILCA:CHAVINILLO|CAHUAC|CHACABAMBA|APARICIO POMARES|JACAS CHICO|OBAS|PAMPAMARCA|CHORAS~ICA>ICA:ICA|LA TINGUIÑA|LOS AQUIJES|OCUCAJE|PACHACUTEC|PARCONA|PUEBLO NUEVO|SALAS|SAN JOSE DE LOS MOLINOS|SAN JUAN BAUTISTA|SANTIAGO|SUBTANJALLA|TATE|YAUCA DEL ROSARIO;CHINCHA:CHINCHA ALTA|ALTO LARAN|CHAVIN|CHINCHA BAJA|EL CARMEN|GROCIO PRADO|PUEBLO NUEVO|SAN JUAN DE YANAC|SAN PEDRO DE HUACARPANA|SUNAMPE|TAMBO DE MORA;NAZCA:NAZCA|CHANGUILLO|EL INGENIO|MARCONA|VISTA ALEGRE;PALPA:PALPA|LLIPATA|RIO GRANDE|SANTA CRUZ|TIBILLO;PISCO:PISCO|HUANCANO|HUMAY|INDEPENDENCIA|PARACAS|SAN ANDRES|SAN CLEMENTE|TUPAC AMARU INCA~JUNIN>HUANCAYO:HUANCAYO|CARHUACALLANGA|CHACAPAMPA|CHICCHE|CHILCA|CHONGOS ALTO|CHUPURO|COLCA|CULLHUAS|EL TAMBO|HUACRAPUQUIO|HUALHUAS|HUANCAN|HUASICANCHA|HUAYUCACHI|INGENIO|PARIAHUANCA|PILCOMAYO|PUCARA|QUICHUAY|QUILCAS|SAN AGUSTIN|SAN JERONIMO DE TUNAN|SAÑO|SAPALLANGA|SICAYA|SANTO DOMINGO DE ACOBAMBA|VIQUES;CONCEPCION:CONCEPCION|ACO|ANDAMARCA|CHAMBARA|COCHAS|COMAS|HEROINAS TOLEDO|MANZANARES|MARISCAL CASTILLA|MATAHUASI|MITO|NUEVE DE JULIO|ORCOTUNA|SAN JOSE DE QUERO|SANTA ROSA DE OCOPA;CHANCHAMAYO:CHANCHAMAYO|PERENE|PICHANAQUI|SAN LUIS DE SHUARO|SAN RAMON|VITOC;JAUJA:JAUJA|ACOLLA|APATA|ATAURA|CANCHAYLLO|CURICACA|EL MANTARO|HUAMALI|HUARIPAMPA|HUERTAS|JANJAILLO|JULCAN|LEONOR ORDOÑEZ|LLOCLLAPAMPA|MARCO|MASMA|MASMA CHICCHE|MOLINOS|MONOBAMBA|MUQUI|MUQUIYAUYO|PACA|PACCHA|PANCAN|PARCO|POMACANCHA|RICRAN|SAN LORENZO|SAN PEDRO DE CHUNAN|SAUSA|SINCOS|TUNAN MARCA|YAULI|YAUYOS;JUNIN:JUNIN|CARHUAMAYO|ONDORES|ULCUMAYO;SATIPO:SATIPO|COVIRIALI|LLAYLLA|MAZAMARI|PAMPA HERMOSA|PANGOA|RIO NEGRO|RIO TAMBO|VIZCATAN DEL ENE;TARMA:TARMA|ACOBAMBA|HUARICOLCA|HUASAHUASI|LA UNION|PALCA|PALCAMAYO|SAN PEDRO DE CAJAS|TAPO;YAULI:LA OROYA|CHACAPALPA|HUAY-HUAY|MARCAPOMACOCHA|MOROCOCHA|PACCHA|SANTA BARBARA DE CARHUACAYAN|SANTA ROSA DE SACCO|SUITUCANCHA|YAULI;CHUPACA:CHUPACA|AHUAC|CHONGOS BAJO|HUACHAC|HUAMANCACA CHICO|SAN JUAN DE YSCOS|SAN JUAN DE JARPA|TRES DE DICIEMBRE|YANACANCHA~LA LIBERTAD>TRUJILLO:TRUJILLO|EL PORVENIR|FLORENCIA DE MORA|HUANCHACO|LA ESPERANZA|LAREDO|MOCHE|POROTO|SALAVERRY|SIMBAL|VICTOR LARCO HERRERA;ASCOPE:ASCOPE|CHICAMA|CHOCOPE|MAGDALENA DE CAO|PAIJAN|RAZURI|SANTIAGO DE CAO|CASA GRANDE;BOLIVAR:BOLIVAR|BAMBAMARCA|CONDORMARCA|LONGOTEA|UCHUMARCA|UCUNCHA;CHEPEN:CHEPEN|PACANGA|PUEBLO NUEVO;JULCAN:JULCAN|CALAMARCA|CARABAMBA|HUASO;OTUZCO:OTUZCO|AGALLPAMPA|CHARAT|HUARANCHAL|LA CUESTA|MACHE|PARANDAY|SALPO|SINSICAP|USQUIL;PACASMAYO:SAN PEDRO DE LLOC|GUADALUPE|JEQUETEPEQUE|PACASMAYO|SAN JOSE;PATAZ:TAYABAMBA|BULDIBUYO|CHILLIA|HUANCASPATA|HUAYLILLAS|HUAYO|ONGON|PARCOY|PATAZ|PIAS|SANTIAGO DE CHALLAS|TAURIJA|URPAY;SANCHEZ CARRION:HUAMACHUCO|CHUGAY|COCHORCO|CURGOS|MARCABAL|SANAGORAN|SARIN|SARTIMBAMBA;SANTIAGO DE CHUCO:SANTIAGO DE CHUCO|ANGASMARCA|CACHICADAN|MOLLEBAMBA|MOLLEPATA|QUIRUVILCA|SANTA CRUZ DE CHUCA|SITABAMBA;GRAN CHIMU:CASCAS|LUCMA|MARMOT|SAYAPULLO;VIRU:VIRU|CHAO|GUADALUPITO~LAMBAYEQUE>CHICLAYO:CHICLAYO|CHONGOYAPE|ETEN|ETEN PUERTO|JOSE LEONARDO ORTIZ|LA VICTORIA|LAGUNAS|MONSEFU|NUEVA ARICA|OYOTUN|PICSI|PIMENTEL|REQUE|SANTA ROSA|SAÑA|CAYALTI|PATAPO|POMALCA|PUCALA|TUMAN;FERREÑAFE:FERREÑAFE|CAÑARIS|INCAHUASI|MANUEL ANTONIO MESONES MURO|PITIPO|PUEBLO NUEVO;LAMBAYEQUE:LAMBAYEQUE|CHOCHOPE|ILLIMO|JAYANCA|MOCHUMI|MORROPE|MOTUPE|OLMOS|PACORA|SALAS|SAN JOSE|TUCUME~LIMA>LIMA:LIMA|ANCON|ATE|BARRANCO|BREÑA|CARABAYLLO|CHACLACAYO|CHORRILLOS|CIENEGUILLA|COMAS|EL AGUSTINO|INDEPENDENCIA|JESUS MARIA|LA MOLINA|LA VICTORIA|LINCE|LOS OLIVOS|LURIGANCHO|LURIN|MAGDALENA DEL MAR|PUEBLO LIBRE|MIRAFLORES|PACHACAMAC|PUCUSANA|PUENTE PIEDRA|PUNTA HERMOSA|PUNTA NEGRA|RIMAC|SAN BARTOLO|SAN BORJA|SAN ISIDRO|SAN JUAN DE LURIGANCHO|SAN JUAN DE MIRAFLORES|SAN LUIS|SAN MARTIN DE PORRES|SAN MIGUEL|SANTA ANITA|SANTA MARIA DEL MAR|SANTA ROSA|SANTIAGO DE SURCO|SURQUILLO|VILLA EL SALVADOR|VILLA MARIA DEL TRIUNFO|SANTA MARIA DE HUACHIPA;BARRANCA:BARRANCA|PARAMONGA|PATIVILCA|SUPE|SUPE PUERTO;CAJATAMBO:CAJATAMBO|COPA|GORGOR|HUANCAPON|MANAS;CANTA:CANTA|ARAHUAY|HUAMANTANGA|HUAROS|LACHAQUI|SAN BUENAVENTURA|SANTA ROSA DE QUIVES;CAÑETE:SAN VICENTE DE CAÑETE|ASIA|CALANGO|CERRO AZUL|CHILCA|COAYLLO|IMPERIAL|LUNAHUANA|MALA|NUEVO IMPERIAL|PACARAN|QUILMANA|SAN ANTONIO|SAN LUIS|SANTA CRUZ DE FLORES|ZUÑIGA;HUARAL:HUARAL|ATAVILLOS ALTO|ATAVILLOS BAJO|AUCALLAMA|CHANCAY|IHUARI|LAMPIAN|PACARAOS|SAN MIGUEL DE ACOS|SANTA CRUZ DE ANDAMARCA|SUMBILCA|VEINTISIETE DE NOVIEMBRE;HUAROCHIRI:MATUCANA|ANTIOQUIA|CALLAHUANCA|CARAMPOMA|CHICLA|CUENCA|HUACHUPAMPA|HUANZA|HUAROCHIRI|LAHUAYTAMBO|LANGA|LARAOS|MARIATANA|RICARDO PALMA|SAN ANDRES DE TUPICOCHA|SAN ANTONIO|SAN BARTOLOME|SAN DAMIAN|SAN JUAN DE IRIS|SAN JUAN DE TANTARANCHE|SAN LORENZO DE QUINTI|SAN MATEO|SAN MATEO DE OTAO|SAN PEDRO DE CASTA|SAN PEDRO DE HUANCAYRE|SANGALLAYA|SANTA CRUZ DE COCACHACRA|SANTA EULALIA|SANTIAGO DE ANCHUCAYA|SANTIAGO DE TUNA|SANTO DOMINGO DE LOS OLLEROS|SURCO;HUAURA:HUACHO|AMBAR|CALETA DE CARQUIN|CHECRAS|HUALMAY|HUAURA|LEONCIO PRADO|PACCHO|SANTA LEONOR|SANTA MARIA|SAYAN|VEGUETA;OYON:OYON|ANDAJES|CAUJUL|COCHAMARCA|NAVAN|PACHANGARA;YAUYOS:YAUYOS|ALIS|AYAUCA|AYAVIRI|AZANGARO|CACRA|CARANIA|CATAHUASI|CHOCOS|COCHAS|COLONIA|HONGOS|HUAMPARA|HUANCAYA|HUANGASCAR|HUANTAN|HUAÑEC|LARAOS|LINCHA|MADEAN|MIRAFLORES|OMAS|PUTINZA|QUINCHES|QUINOCAY|SAN JOAQUIN|SAN PEDRO DE PILAS|TANTA|TAURIPAMPA|TOMAS|TUPE|VIÑAC|VITIS~LORETO>MAYNAS:IQUITOS|ALTO NANAY|FERNANDO LORES|INDIANA|LAS AMAZONAS|MAZAN|NAPO|PUNCHANA|PUTUMAYO|TORRES CAUSANA|BELEN|SAN JUAN BAUTISTA|TENIENTE MANUEL CLAVERO;ALTO AMAZONAS:YURIMAGUAS|BALSAPUERTO|JEBEROS|LAGUNAS|SANTA CRUZ|TENIENTE CESAR LOPEZ ROJAS;LORETO:NAUTA|PARINARI|TIGRE|TROMPETEROS|URARINAS;MARISCAL RAMON CASTILLA:RAMON CASTILLA|PEBAS|YAVARI|SAN PABLO;REQUENA:REQUENA|ALTO TAPICHE|CAPELO|EMILIO SAN MARTIN|MAQUIA|PUINAHUA|SAQUENA|SOPLIN|TAPICHE|JENARO HERRERA|YAQUERANA;UCAYALI:CONTAMANA|INAHUAYA|PADRE MARQUEZ|PAMPA HERMOSA|SARAYACU|VARGAS GUERRA;DATEM DEL MARAÑON:BARRANCA|CAHUAPANAS|MANSERICHE|MORONA|PASTAZA|ANDOAS;PUTUMAYO:PUTUMAYO|ROSA PANDURO|TENIENTE MANUEL CLAVERO|YAGUAS~MADRE DE DIOS>TAMBOPATA:TAMBOPATA|INAMBARI|LAS PIEDRAS|LABERINTO;MANU:MANU|FITZCARRALD|MADRE DE DIOS|HUEPETUHE;TAHUAMANU:IÑAPARI|IBERIA|TAHUAMANU~MOQUEGUA>MARISCAL NIETO:MOQUEGUA|CARUMAS|CUCHUMBAYA|SAMEGUA|SAN CRISTOBAL|TORATA|SAN ANTONIO;GENERAL SANCHEZ CERRO:OMATE|CHOJATA|COALAQUE|ICHUÑA|LA CAPILLA|LLOQUE|MATALAQUE|PUQUINA|QUINISTAQUILLAS|UBINAS|YUNGA;ILO:ILO|EL ALGARROBAL|PACOCHA~PASCO>PASCO:CHAUPIMARCA|HUACHON|HUARIACA|HUAYLLAY|NINACACA|PALLANCHACRA|PAUCARTAMBO|SAN FRANCISCO DE ASIS DE YARUSYACAN|SIMON BOLIVAR|TICLACAYAN|TINYAHUARCO|VICCO|YANACANCHA;DANIEL ALCIDES CARRION:YANAHUANCA|CHACAYAN|GOYLLARISQUIZGA|PAUCAR|SAN PEDRO DE PILLAO|SANTA ANA DE TUSI|TAPUC|VILCABAMBA;OXAPAMPA:OXAPAMPA|CHONTABAMBA|HUANCABAMBA|PALCAZU|POZUZO|PUERTO BERMUDEZ|VILLA RICA|CONSTITUCION~PIURA>PIURA:PIURA|CASTILLA|CATACAOS|CURA MORI|EL TALLAN|LA ARENA|LA UNION|LAS LOMAS|TAMBO GRANDE|VEINTISEIS DE OCTUBRE;AYABACA:AYABACA|FRIAS|JILILI|LAGUNAS|MONTERO|PACAIPAMPA|PAIMAS|SAPILLICA|SICCHEZ|SUYO;HUANCABAMBA:HUANCABAMBA|CANCHAQUE|EL CARMEN DE LA FRONTERA|HUARMACA|LALAQUIZ|SAN MIGUEL DE EL FAIQUE|SONDOR|SONDORILLO;MORROPON:CHULUCANAS|BUENOS AIRES|CHALACO|LA MATANZA|MORROPON|SALITRAL|SAN JUAN DE BIGOTE|SANTA CATALINA DE MOSSA|SANTO DOMINGO|YAMANGO;PAITA:PAITA|AMOTAPE|ARENAL|COLAN|LA HUACA|TAMARINDO|VICHAYAL;SULLANA:SULLANA|BELLAVISTA|IGNACIO ESCUDERO|LANCONES|MARCAVELICA|MIGUEL CHECA|QUERECOTILLO|SALITRAL;TALARA:PARIÑAS|EL ALTO|LA BREA|LOBITOS|LOS ORGANOS|MANCORA;SECHURA:SECHURA|BELLAVISTA DE LA UNION|BERNAL|CRISTO NOS VALGA|VICE|RINCONADA LLICUAR~PUNO>PUNO:PUNO|ACORA|AMANTANI|ATUNCOLLA|CAPACHICA|CHUCUITO|COATA|HUATA|MAÑAZO|PAUCARCOLLA|PICHACANI|PLATERIA|SAN ANTONIO|TIQUILLACA|VILQUE;AZANGARO:AZANGARO|ACHAYA|ARAPA|ASILLO|CAMINACA|CHUPA|JOSE DOMINGO CHOQUEHUANCA|MUÑANI|POTONI|SAMAN|SAN ANTON|SAN JOSE|SAN JUAN DE SALINAS|SANTIAGO DE PUPUJA|TIRAPATA;CARABAYA:MACUSANI|AJOYANI|AYAPATA|COASA|CORANI|CRUCERO|ITUATA|OLLACHEA|SAN GABAN|USICAYOS;CHUCUITO:JULI|DESAGUADERO|HUACULLANI|KELLUYO|PISACOMA|POMATA|ZEPITA;EL COLLAO:ILAVE|CAPAZO|PILCUYO|SANTA ROSA|CONDURIRI;HUANCANE:HUANCANE|COJATA|HUATASANI|INCHUPALLA|PUSI|ROSASPATA|TARACO|VILQUE CHICO;LAMPA:LAMPA|CABANILLA|CALAPUJA|NICASIO|OCUVIRI|PALCA|PARATIA|PUCARA|SANTA LUCIA|VILAVILA;MELGAR:AYAVIRI|ANTAUTA|CUPI|LLALLI|MACARI|NUÑOA|ORURILLO|SANTA ROSA|UMACHIRI;MOHO:MOHO|CONIMA|HUAYRAPATA|TILALI;SAN ANTONIO DE PUTINA:PUTINA|ANANEA|PEDRO VILCA APAZA|QUILCAPUNCU|SINA;SAN ROMAN:JULIACA|CABANA|CABANILLAS|CARACOTO|SAN MIGUEL;SANDIA:SANDIA|CUYOCUYO|LIMBANI|PATAMBUCO|PHARA|QUIACA|SAN JUAN DEL ORO|YANAHUAYA|ALTO INAMBARI|SAN PEDRO DE PUTINA PUNCO;YUNGUYO:YUNGUYO|ANAPIA|COPANI|CUTURAPI|OLLARAYA|TINICACHI|UNICACHI~SAN MARTIN>MOYOBAMBA:MOYOBAMBA|CALZADA|HABANA|JEPELACIO|SORITOR|YANTALO;BELLAVISTA:BELLAVISTA|ALTO BIAVO|BAJO BIAVO|HUALLAGA|SAN PABLO|SAN RAFAEL;EL DORADO:SAN JOSE DE SISA|AGUA BLANCA|SAN MARTIN|SANTA ROSA|SHATOJA;HUALLAGA:SAPOSOA|ALTO SAPOSOA|EL ESLABON|PISCOYACU|SACANCHE|TINGO DE SAPOSOA;LAMAS:LAMAS|ALONSO DE ALVARADO|BARRANQUITA|CAYNARACHI|CUÑUMBUQUI|PINTO RECODO|RUMISAPA|SAN ROQUE DE CUMBAZA|SHANAO|TABALOSOS|ZAPATERO;MARISCAL CACERES:JUANJUI|CAMPANILLA|HUICUNGO|PACHIZA|PAJARILLO;PICOTA:PICOTA|BUENOS AIRES|CASPISAPA|PILLUANA|PUCACACA|SAN CRISTOBAL|SAN HILARION|SHAMBOYACU|TINGO DE PONASA|TRES UNIDOS;RIOJA:RIOJA|AWAJUN|ELIAS SOPLIN VARGAS|NUEVA CAJAMARCA|PARDO MIGUEL|POSIC|SAN FERNANDO|YORONGOS|YURACYACU;SAN MARTIN:TARAPOTO|ALBERTO LEVEAU|CACATACHI|CHAZUTA|CHIPURANA|EL PORVENIR|HUIMBAYOC|JUAN GUERRA|LA BANDA DE SHILCAYO|MORALES|PAPAPLAYA|SAN ANTONIO|SAUCE|SHAPAJA;TOCACHE:TOCACHE|NUEVO PROGRESO|POLVORA|SHUNTE|UCHIZA|SANTA LUCIA~TACNA>TACNA:TACNA|ALTO DE LA ALIANZA|CALANA|CIUDAD NUEVA|INCLAN|PACHIA|PALCA|POCOLLAY|SAMA|CORONEL GREGORIO ALBARRACIN LANCHIPA|LA YARADA LOS PALOS;CANDARAVE:CANDARAVE|CAIRANI|CAMILACA|CURIBAYA|HUANUARA|QUILAHUANI;JORGE BASADRE:LOCUMBA|ILABAYA|ITE;TARATA:TARATA|HEROES ALBARRACIN CHUCATAMANI|ESTIQUE|ESTIQUE-PAMPA|SITAJARA|SUSAPAYA|TARUCACHI|TICACO~TUMBES>TUMBES:TUMBES|CORRALES|LA CRUZ|PAMPAS DE HOSPITAL|SAN JACINTO|SAN JUAN DE LA VIRGEN;CONTRALMIRANTE VILLAR:ZORRITOS|CASITAS|CANOAS DE PUNTA SAL;ZARUMILLA:ZARUMILLA|AGUAS VERDES|MATAPALO|PAPAYAL~UCAYALI>CORONEL PORTILLO:CALLERIA|CAMPOVERDE|IPARIA|MASISEA|YARINACOCHA|NUEVA REQUENA|MANANTAY;ATALAYA:RAYMONDI|SEPAHUA|TAHUANIA|YURUA;PADRE ABAD:PADRE ABAD|IRAZOLA|CURIMANA|NESHUYA|ALEXANDER VON HUMBOLDT|HUIPOCA|BOQUERON;PURUS:PURUS';
+  const UBIGEO = (() => {
+    const o = {};
+    for (const d of UBIGEO_RAW.split('~')) {
+      const [dep, rest] = d.split('>'); o[dep] = {};
+      for (const pr of rest.split(';')) { const [prov, ds] = pr.split(':'); o[dep][prov] = ds.split('|'); }
+    }
+    return o;
+  })();
+  const norm = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const slugify = (v) => norm(v).replace(/ /g, '-');
+  const ACCENTS = { 'JESUS MARIA': 'Jesús María', 'RIMAC': 'Rímac', 'LURIN': 'Lurín', 'ANCON': 'Ancón', 'SAN MARTIN DE PORRES': 'San Martín de Porres', 'VILLA MARIA DEL TRIUNFO': 'Villa María del Triunfo', 'SANTA MARIA DEL MAR': 'Santa María del Mar', 'SANTA MARIA DE HUACHIPA': 'Santa María de Huachipa', 'MI PERU': 'Mi Perú', 'PERU': 'Perú', 'APURIMAC': 'Apurímac', 'HUANUCO': 'Huánuco', 'JUNIN': 'Junín', 'SAN MARTIN': 'San Martín', 'CANETE': 'Cañete', 'HUAURA': 'Huaura', 'CHICLAYO': 'Chiclayo', 'CUSCO': 'Cusco' };
+  const pretty = (v) => ACCENTS[v] || String(v).toLowerCase().split(' ').map((w, i) => (i && /^(de|del|la|las|los|y|el|e)$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+  const DIST_INDEX = (() => {
+    const m = new Map();
+    for (const [dep, provs] of Object.entries(UBIGEO)) for (const [prov, ds] of Object.entries(provs)) for (const d of ds) {
+      const k = norm(d); if (!m.has(k)) m.set(k, []); m.get(k).push({ dep, prov, name: d });
+    }
+    return m;
+  })();
+  /** Partes de ubicación ("Chacarilla, Santiago de Surco, Lima") → distrito/provincia/departamento. */
+  function resolveLocation(parts, hint) {
+    const ns = parts.map(norm);
+    for (let i = 0; i < ns.length; i++) {
+      const cands = DIST_INDEX.get(ns[i]); if (!cands) continue;
+      // si la parte es la provincia/ciudad final y hay otra parte antes que no es distrito, sigue siendo válida
+      let pick = hint && hint.prov ? cands.find((c) => c.prov === hint.prov && c.dep === hint.dep) : null;
+      if (!pick) pick = cands.find((c) => ns.slice(i + 1).some((x) => x === norm(c.prov) || x === norm(c.dep)));
+      if (!pick && hint && hint.dep) pick = cands.find((c) => c.dep === hint.dep);
+      if (!pick) pick = cands.find((c) => c.dep === 'LIMA' || c.dep === 'CALLAO') || cands[0];
+      return { district: pretty(pick.name), province: pretty(pick.prov), department: pretty(pick.dep), neighborhood: parts.slice(0, i).join(', ') || null };
+    }
+    return null;
+  }
 
   const cfg = Object.assign({}, DEFAULT_CFG, GM_getValue(CFG_KEY, {}));
   const saveCfg = () => GM_setValue(CFG_KEY, cfg);
@@ -417,7 +457,7 @@
       currency: price ? (price.currency || 'PEN') : null,
       maintenance, maintenanceCurrency,
       ...feats,
-      district, city,
+      district, city, locationText: locText,
       address: txt(addrEl),
       publisher: clean((pubImg && (pubImg.getAttribute && (pubImg.getAttribute('alt') || pubImg.getAttribute('title')))) || ''),
       description: descr.slice(0, 1500),
@@ -442,8 +482,8 @@
   }
 
   /** Extrae todos los avisos de un documento (página viva o HTML descargado). */
-  function scrapeDocument(doc, pageUrl) {
-    const ctx = { searchUrl: pageUrl || location.href };
+  function scrapeDocument(doc, pageUrl, hint) {
+    const ctx = { searchUrl: pageUrl || location.href, hint };
     const map = new Map();
     // 1) JSON embebido
     let jsonCount = 0;
@@ -464,14 +504,18 @@
     const now = nowISO();
     const searchOp = inferOperation(ctx.searchUrl);
     const searchType = inferType(ctx.searchUrl);
-    const listings = Array.from(map.values()).map((l) => ({
+    const listings = Array.from(map.values()).map((l) => {
+      const parts = String(l.locationText || [l.district, l.city].filter(Boolean).join(', ')).split(',').map(clean).filter(Boolean);
+      const loc = resolveLocation(parts, hint) || (hint && hint.name && !l.district ? { district: pretty(hint.name), province: pretty(hint.prov), department: pretty(hint.dep) } : null);
+      return {
       ...l,
+      ...(loc ? { district: loc.district, province: loc.province, department: loc.department, neighborhood: loc.neighborhood || l.neighborhood || null } : {}),
       operation: l.operation || searchOp,
       propertyType: l.propertyType || searchType,
       searchUrl: ctx.searchUrl,
       scrapedAt: now,
       source: 'urbania.pe',
-    }));
+    }; });
     return { listings, meta: { strategy, jsonCount, domCount: cards.length, total: readTotal(doc) } };
   }
 
@@ -523,8 +567,13 @@
   /* =========================================================================
    * 5. BASE DE DATOS LOCAL (GM storage) + historial de precios
    * ========================================================================= */
-  function loadDB() { return GM_getValue(DB_KEY, { listings: {}, runs: [] }); }
-  function saveDB(db) { GM_setValue(DB_KEY, db); }
+  // Base en memoria: con decenas de miles de avisos, reescribirla en cada página sería lento.
+  let dbCache = null, dbDirty = false, dbTimer = null;
+  function loadDB() { if (!dbCache) dbCache = GM_getValue(DB_KEY, { listings: {}, runs: [] }); return dbCache; }
+  function saveDB(db) { dbCache = db; dbDirty = true; if (!dbTimer) dbTimer = setTimeout(flushDB, 5000); }
+  function flushDB() { clearTimeout(dbTimer); dbTimer = null; if (dbDirty) { GM_setValue(DB_KEY, dbCache); dbDirty = false; } }
+  window.addEventListener('pagehide', flushDB);
+  window.addEventListener('beforeunload', flushDB);
 
   function upsert(listings) {
     const db = loadDB();
@@ -591,7 +640,7 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const html = await res.text();
         if (/<title>\s*(Just a moment|Attention Required)/i.test(html)) throw new Error('verificación de Cloudflare');
-        return { doc: new DOMParser().parseFromString(html, 'text/html'), html };
+        return { doc: new DOMParser().parseFromString(html, 'text/html'), html, finalUrl: res.url };
       } catch (e) {
         if (e.fatal || i >= tries || abortFlag) throw e;
         ui.toast(`${e.message}: reintento ${i} de ${tries - 1} en ${Math.round(wait / 1000)} s`, 'warn');
@@ -608,70 +657,139 @@
   const pageLimit = () => (cfg.maxPages > 0 ? cfg.maxPages : Infinity);
   const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? 'menos de 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 
+  /* ---- URLs de paginación ------------------------------------------------
+   * Las páginas se generan con una plantilla "{n}" aprendida de los enlaces del
+   * paginador del propio sitio, con alternativas construidas si no los hay. Así se
+   * puede ir directamente a la página N sin depender del botón «siguiente». */
+  const PAGE_RE = /(-pagina-|[?&](?:page|pagina)=)(\d+)/i;
+  function firstPageUrl(url) {
+    const u = new URL(url, location.href);
+    u.pathname = u.pathname.replace(/-pagina-\d+/i, '');
+    u.searchParams.delete('page'); u.searchParams.delete('pagina');
+    u.hash = '';
+    return u.href;
+  }
+  const pageUrl = (tpl, n) => (n <= 1 ? null : tpl.replace('{n}', n));
+  function pageTemplates(doc, base) {
+    const out = [];
+    const add = (t) => { if (t && t.includes('{n}') && !out.includes(t)) out.push(t); };
+    const baseKey = searchKey(base);
+    for (const a of $$(doc, 'a[href]')) {
+      const href = abs(a.getAttribute('href'));
+      const m = PAGE_RE.exec(href);
+      if (!m || +m[2] < 2 || searchKey(href.replace(PAGE_RE, '')) !== baseKey) continue;
+      add(href.replace(PAGE_RE, `$1{n}`));
+    }
+    const u = new URL(base);
+    if (/\.html$/.test(u.pathname)) { const v = new URL(u); v.pathname = v.pathname.replace(/\.html$/, '-pagina-{n}.html'); add(decodeURI(v.href)); }
+    else { const v = new URL(u); v.pathname = v.pathname.replace(/\/$/, '') + '-pagina-{n}'; add(decodeURI(v.href)); }
+    const w = new URL(u); w.searchParams.set('page', '__N__'); add(w.href.replace('__N__', '{n}'));
+    return out;
+  }
+
   /**
-   * Recorre TODAS las páginas de una búsqueda (sin tope si maxPages = 0).
-   * Guarda el progreso tras cada página para poder reanudar si se corta.
+   * Recorre TODAS las páginas de una búsqueda, siempre desde la página 1, sin
+   * importar en qué página esté abierta. Reintenta las páginas que fallan y, si el
+   * sitio bloquea la descarga en segundo plano, devuelve dónde quedó para seguir
+   * por navegación en la propia pestaña.
    */
   async function captureSearch(startUrl, opts = {}) {
     abortFlag = false;
     const t0 = Date.now();
-    let url, page, doc, added = 0, emptyStreak = 0, dynamic = false;
+    const base = firstPageUrl(startUrl);
     const seen = new Set();
-    const resume = opts.resume;
-    if (resume) {
-      ({ page } = resume); url = resume.url; added = resume.added || 0;
-      ui.progress(`Reanudando en la página ${page + 1}…`, 0);
-      doc = (await fetchDoc(url)).doc;
-    } else if (startUrl === location.href) {
-      url = startUrl; page = 1; doc = document;
-    } else {
-      url = startUrl; page = 1; doc = (await fetchDoc(startUrl)).doc;
+    let added = 0;
+    const isHere = firstPageUrl(location.href) === base && !PAGE_RE.test(location.href);
+    ui.progress(`${opts.label ? opts.label + ' · ' : ''}Leyendo la página 1…`, 0);
+    // Lo que ya está a la vista también cuenta (por si la página 1 tarda o falla).
+    if (!opts.hint && firstPageUrl(location.href) === base) { const here = scrapeDocument(document, location.href).listings; here.forEach((l) => seen.add(l.id)); added += upsert(here).added; }
+    let doc1 = isHere ? document : null;
+    if (!doc1) {
+      try { doc1 = (await fetchDoc(base, 5)).doc; }
+      catch (e) { if (firstPageUrl(location.href) === base) doc1 = document; else throw e; }
     }
-    if (!resume) {
-      const first = scrapeDocument(doc, url);
-      first.listings.forEach((l) => seen.add(l.id));
-      added += upsert(first.listings).added;
+    const hint = opts.hint || null;
+    const first = scrapeDocument(doc1, base, hint).listings;
+    const total = readTotal(doc1) || (isHere ? readTotal(document) : null);
+    // Búsqueda sin resultados, o redirigida a otra zona: no se recorre.
+    const offZone = hint && first.length >= 5 && first.filter((l) => norm(l.district) === norm(hint.name)).length / first.length < 0.3;
+    if (!first.length || total === 0 || offZone) {
+      if (!offZone) upsert(first);
+      return { pages: 1, lastPage: 1, found: offZone ? 0 : first.length, added: 0, total: offZone ? 0 : total, aborted: false, dynamic: false, blocked: false, pending: [], template: null, base, empty: true };
     }
-    const total = readTotal(doc);
-    const perPage = Math.max(1, findCards(doc).cards.length || 20);
+    first.forEach((l) => seen.add(l.id));
+    added += upsert(first).added;
+    const perPage = Math.max(1, findCards(doc1).cards.length || first.length || 20);
     const estPages = total ? Math.ceil(total / perPage) : null;
+    const lastPage = Math.min(pageLimit(), estPages ? estPages : Infinity);
+    const templates = pageTemplates(doc1, base).concat(isHere ? [] : pageTemplates(document, base)).filter((t, i, arr) => arr.indexOf(t) === i);
+    let tpl = opts.template || templates[0];
     const label = opts.label ? `${opts.label} · ` : '';
-    const report = () => {
-      const avg = (Date.now() - t0) / Math.max(1, page - (resume ? resume.page : 0));
-      const goal = Math.min(pageLimit(), estPages || Infinity);
-      const eta = Number.isFinite(goal) ? ` · tiempo restante: ${fmtDur(avg * (goal - page))}` : '';
+    let done = 1, page = 1;
+    const failed = [];
+    const report = (n) => {
+      const avg = (Date.now() - t0) / Math.max(1, done);
+      const eta = Number.isFinite(lastPage) ? ` · tiempo restante: ${fmtDur(avg * (lastPage - done))}` : '';
       ui.refresh();
-      ui.progress(`${label}Página ${page}${estPages ? '/' + Math.min(estPages, pageLimit()) : ''} · ${seen.size} avisos${total ? ' de ~' + total.toLocaleString('es-PE') : ''}${eta}`, Number.isFinite(goal) ? page / goal : 0.5);
+      ui.progress(`${label}Página ${n}${Number.isFinite(lastPage) ? ' de ' + lastPage : ''} · ${fmt(seen.size)}${total ? ' de ' + fmt(total) : ''} avisos${eta}`, Number.isFinite(lastPage) ? done / lastPage : 0.5);
     };
-    report();
-    while (page < pageLimit() && !abortFlag) {
-      const nxt = nextPageUrl(doc, url, page + 1);
-      if (!nxt || nxt === url) break;
+    report(1);
+
+    const grab = async (n, tries) => {
+      const url = pageUrl(tpl, n);
+      const res = await fetchDoc(url, tries);
+      return { url, listings: scrapeDocument(res.doc, url, hint).listings };
+    };
+    let stale = 0, blocked = false, consecutiveFail = 0;
+    for (let n = 2; n <= lastPage && !abortFlag; n++) {
+      if (total && seen.size >= total) break;
       await sleep(jitter(cfg.delayMs));
-      let res;
-      try { res = await fetchDoc(nxt); }
+      let r;
+      try { r = await grab(n, 4); }
       catch (e) {
-        if (!e.fatal) ui.toast(`Captura interrumpida en la página ${page + 1} (${e.message}). Vuelve a pulsar «Capturar» para reanudar.`, 'warn');
-        else GM_deleteValue(RESUME_KEY);
-        break;
+        if (e.fatal) break; // 404: el sitio no muestra más páginas (tope); la división por tipo completa el resto
+        failed.push(n);
+        if (++consecutiveFail >= 3) { blocked = true; break; }
+        await sleep(Math.max(8000, cfg.delayMs * 5));
+        continue;
       }
-      const { listings } = scrapeDocument(res.doc, nxt);
-      if (!listings.length) {
-        if (page === 1) dynamic = true;
-        GM_deleteValue(RESUME_KEY);
-        break;
+      consecutiveFail = 0;
+      let fresh = r.listings.filter((l) => !seen.has(l.id));
+      // Página 2 repetida → la plantilla no es la buena: probar las alternativas.
+      if (n === 2 && r.listings.length && !fresh.length) {
+        for (const alt of templates.filter((t) => t !== tpl)) {
+          const prev = tpl; tpl = alt;
+          try { const r2 = await grab(2, 2); const f2 = r2.listings.filter((l) => !seen.has(l.id)); if (f2.length) { r = r2; fresh = f2; break; } } catch { /* siguiente */ }
+          tpl = prev;
+        }
       }
-      const fresh = listings.filter((l) => !seen.has(l.id));
-      if (!fresh.length) { if (++emptyStreak >= 2) { GM_deleteValue(RESUME_KEY); break; } } else emptyStreak = 0;
+      if (!r.listings.length) { if (estPages && n <= estPages) { failed.push(n); continue; } break; }
       fresh.forEach((l) => seen.add(l.id));
-      added += upsert(listings).added;
-      page++; url = nxt; doc = res.doc;
-      GM_setValue(RESUME_KEY, { startUrl: opts.startKey || startUrl, url, page, added, at: nowISO() });
-      report();
+      added += upsert(r.listings).added;
+      done++; page = n;
+      if (!fresh.length) { if (++stale >= 3 && !estPages) break; } else stale = 0;
+      GM_setValue(RESUME_KEY, { startUrl: opts.startKey || base, template: tpl, page: n, at: nowISO() });
+      report(n);
+    }
+    // Segunda pasada a las páginas que fallaron, con más paciencia.
+    for (const n of failed.splice(0)) {
+      if (abortFlag || blocked) { failed.push(n); continue; }
+      ui.progress(`${label}Reintentando la página ${n}…`, done / (Number.isFinite(lastPage) ? lastPage : done + 1));
+      await sleep(Math.max(6000, cfg.delayMs * 4));
+      try {
+        const r = await grab(n, 5);
+        if (!r.listings.length) { failed.push(n); continue; }
+        r.listings.forEach((l) => seen.add(l.id)); added += upsert(r.listings).added; done++;
+      } catch { failed.push(n); }
     }
     if (!abortFlag) GM_deleteValue(RESUME_KEY);
-    logRun({ type: 'fetch-all', pages: page, found: seen.size, added, url: startUrl, total });
-    return { pages: page, found: seen.size, added, total, aborted: abortFlag, dynamic };
+    const dynamic = !blocked && done === 1 && Number.isFinite(lastPage) && lastPage > 1;
+    // Páginas que quedan por leer navegando (si la descarga en segundo plano no funcionó)
+    const pending = [];
+    if (blocked || dynamic) { for (let n = 2; n <= lastPage; n++) if (n > page || failed.includes(n)) pending.push(n); }
+    else pending.push(...failed);
+    logRun({ type: 'fetch-all', pages: done, found: seen.size, added, url: base, total });
+    return { pages: done, lastPage: Number.isFinite(lastPage) ? lastPage : done, found: seen.size, added, total, aborted: abortFlag, dynamic, blocked, pending, template: tpl, base };
   }
 
   async function runExclusive(fn) {
@@ -681,40 +799,175 @@
     try { return await fn(); } finally { busy = false; ui.setBusy(false); ui.progress(null); injectBadges(true); ui.refresh(); }
   }
 
-  /** Captura la búsqueda actual completa (con opción de reanudar) o la cola pendiente. */
+  /** Captura la búsqueda actual completa (todas sus páginas, desde la 1) o la cola pendiente. */
   async function captureAll() {
     const queue = GM_getValue(QUEUE_KEY, []).filter((x) => !x.done);
     if (queue.length) return captureQueue();
-    const resume = GM_getValue(RESUME_KEY, null);
-    let r;
-    if (resume && resume.startUrl === location.href && confirm(`Hay una captura sin terminar de esta búsqueda (página ${resume.page}).\n\nAceptar: reanudar desde ahí.\nCancelar: empezar de nuevo.`)) {
-      r = await captureSearch(location.href, { resume });
-    } else {
-      GM_deleteValue(RESUME_KEY);
-      r = await captureSearch(location.href);
-    }
-    if (r.dynamic) return { ...r, needsCrawl: true };
-    const short = r.total && r.found < r.total * 0.9;
-    ui.toast(`${fmt(r.found)} avisos capturados en ${r.pages} páginas (${fmt(r.added)} nuevos).${short ? ` El sitio anuncia ${fmt(r.total)}: divide la búsqueda (por distrito o rango de precio) y usa la cola para completar.` : ''}`, short ? 'warn' : 'ok');
+    GM_deleteValue(RESUME_KEY);
+    const r = await captureSearch(location.href);
+    if (r.aborted) return r;
+    if (r.pending.length) return { ...r, needsCrawl: true };
+    ui.toast(`Listo: ${fmt(r.found)} avisos de ${r.pages} página${r.pages === 1 ? '' : 's'}${r.total ? ` (el sitio anuncia ${fmt(r.total)})` : ''}, ${fmt(r.added)} nuevos.`, 'ok');
     return r;
   }
 
   async function captureQueue() {
     const q = GM_getValue(QUEUE_KEY, []);
-    const pending = q.filter((x) => !x.done);
-    let found = 0, added = 0, i = 0;
-    for (const item of pending) {
-      if (abortFlag) break;
-      i++;
-      try {
-        const r = await captureSearch(item.url, { label: `Búsqueda ${i} de ${pending.length}`, startKey: item.url });
-        found += r.found; added += r.added;
-        if (!r.aborted) { item.done = true; item.found = r.found; item.at = nowISO(); GM_setValue(QUEUE_KEY, q); }
-      } catch (e) { ui.toast(`Búsqueda ${i}: ${e.message}`, 'warn'); }
-      await sleep(jitter(cfg.delayMs));
+    let found = 0, added = 0, withData = 0;
+    const t0 = Date.now();
+    for (let pass = 1; pass <= 2 && !abortFlag; pass++) {
+      if (pass === 2) {
+        if (!q.some((x) => !x.done)) break;
+        ui.progress('Pausa de 60 s antes de reintentar las búsquedas incompletas…', 0.99);
+        await sleep(60000);
+      }
+      for (let idx = 0; idx < q.length && !abortFlag; idx++) {
+        const item = q[idx];
+        if (item.done) continue;
+        const doneN = q.filter((x) => x.done).length;
+        const avg = (Date.now() - t0) / Math.max(1, doneN);
+        const left = q.length - doneN;
+        const label = `${doneN + 1}/${q.length} · ${item.title || 'Búsqueda'}${doneN > 2 ? ` · restan ~${fmtDur(avg * left)}` : ''}`;
+        try {
+          const r = await captureSearch(item.url, { label, startKey: item.url, hint: item.hint });
+          found += r.found; added += r.added; if (r.found) withData++;
+          item.found = r.found; item.total = r.total; item.at = nowISO();
+          // Búsqueda incompleta y divisible: se reparte por tipo de inmueble.
+          if (item.split && item.types && r.total && r.found < r.total * 0.9) {
+            for (const t of item.types) q.push({ ...item, url: item.make.replace('{type}', t), title: `${item.title} · ${t.replace(/-/g, ' ')}`, split: false, types: null, done: false });
+          }
+          if (!r.aborted && (!r.pending.length || pass === 2)) item.done = true;
+        } catch (e) {
+          if (e.fatal) { item.done = true; item.found = 0; }
+          else if (pass === 2) { item.done = true; item.error = e.message; }
+        }
+        GM_setValue(QUEUE_KEY, q);
+        flushDB();
+        await sleep(jitter(cfg.delayMs));
+      }
     }
-    ui.toast(`Cola completada: ${fmt(found)} avisos (${fmt(added)} nuevos).`, 'ok');
+    const errs = q.filter((x) => x.error).length;
+    ui.toast(`Recorrido completo: ${fmt(allListings().length)} avisos guardados (${fmt(added)} nuevos) en ${withData} búsquedas con resultados${errs ? `; ${errs} no se pudieron leer` : ''}.`, errs ? 'warn' : 'ok');
     return { found, added, aborted: abortFlag };
+  }
+
+  /* =========================================================================
+   * 7b. PROVINCIA COMPLETA
+   * Se descubre el formato de las URLs de búsqueda de urbania a partir de enlaces
+   * reales (página actual, búsquedas ya capturadas) y se valida con una búsqueda de
+   * prueba. Luego se genera una búsqueda por distrito × operación y se recorre todo.
+   * ========================================================================= */
+  const GENERIC_TYPES = ['propiedades', 'inmuebles'];
+  const SPLIT_TYPES = ['departamentos', 'casas', 'terrenos', 'oficinas', 'locales-comerciales', 'casas-de-playa', 'locales-industriales', 'habitaciones', 'edificios', 'cocheras', 'otros'];
+  const TYPE_WORDS = [...GENERIC_TYPES, ...SPLIT_TYPES].sort((a, b) => b.length - a.length);
+  const FORMAT_KEY = 'ui_format_v1';
+  const DEFAULT_FORMATS = [
+    '/buscar/{op}-de-{type}-en-{loc}--{prov}--{dep}',
+    '/buscar/{op}-de-{type}-en-{loc}',
+    '/{type}-en-{op}-en-{loc}.html',
+  ];
+  function learnFormats(urls) {
+    const count = new Map();
+    const distSlugs = [...DIST_INDEX.values()].flat().map((c) => ({ ...c, slug: slugify(c.name) })).sort((a, b) => b.slug.length - a.slug.length);
+    for (const raw of urls) {
+      let path;
+      try { const u = new URL(raw, location.href); if (!/urbania\.pe$/.test(u.hostname)) continue; path = u.pathname.replace(/-pagina-\d+/, '').replace(/\/$/, ''); } catch { continue; }
+      if (!/(^|[/-])(venta|alquiler)([/.-]|$)/.test(path)) continue;
+      let t = path.replace(/(^|[/-])(venta|alquiler)(?=[/.-]|$)/, '$1{op}');
+      const tw = TYPE_WORDS.find((w) => new RegExp(`(^|[/-])${w}(?=[/.-]|$)`).test(t));
+      if (!tw) continue;
+      t = t.replace(new RegExp(`(^|[/-])${tw}(?=[/.-]|$)`), '$1{type}');
+      const d = distSlugs.find((c) => new RegExp(`(-en-|/)${c.slug}(?=--|[/.]|$)`).test(t));
+      if (!d) continue;
+      t = t.replace(new RegExp(`(-en-|/)${d.slug}(?=--|[/.]|$)`), '$1{loc}');
+      const [head, tail] = t.split('{loc}');
+      let rest = tail;
+      const ps = slugify(d.prov), ds = slugify(d.dep);
+      rest = rest.replace(new RegExp(`--${ps}(?=--|[/.]|$)`), '--{prov}');
+      rest = rest.replace(new RegExp(`--${ds}(?=--|[/.]|$)`), '--{dep}');
+      if (/--(?!\{)/.test(rest)) continue; // sufijos no reconocidos
+      const tpl = head + '{loc}' + rest;
+      count.set(tpl, (count.get(tpl) || 0) + 1);
+    }
+    return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  }
+  function buildSearch(tpl, { op, type, dep, prov, name }) {
+    return location.origin + tpl.replace('{op}', op).replace('{type}', type).replace('{loc}', slugify(name)).replace('{prov}', slugify(prov)).replace('{dep}', slugify(dep));
+  }
+  async function resolveFormat(dep, prov) {
+    const cached = GM_getValue(FORMAT_KEY, null);
+    const urls = [...$$(document, 'a[href]').map((a) => a.href), location.href, ...new Set(allListings().map((l) => l.searchUrl).filter(Boolean))];
+    const learned = learnFormats(urls);
+    const tpls = [...new Set([...(cached ? [cached.template] : []), ...learned, ...DEFAULT_FORMATS])];
+    const ds = UBIGEO[dep][prov];
+    const probeName = (dep === 'LIMA' && prov === 'LIMA') ? 'MIRAFLORES' : (ds.includes(prov) ? prov : ds[0]);
+    const probe = { dep, prov, name: probeName };
+    const tried = [];
+    for (const template of tpls) {
+      for (const type of [...GENERIC_TYPES, 'departamentos', 'casas']) {
+        const url = buildSearch(template, { ...probe, op: 'venta', type });
+        tried.push(url);
+        ui.progress(`Reconociendo el formato de búsqueda de urbania (${tried.length})…`, 0);
+        try {
+          const res = await fetchDoc(url, 1);
+          const ls = scrapeDocument(res.doc, url, probe).listings;
+          const total = readTotal(res.doc);
+          const inZone = ls.filter((l) => norm(l.district) === norm(probeName)).length;
+          if (ls.length && inZone / ls.length >= 0.5) {
+            const f = { template, generic: GENERIC_TYPES.includes(type) ? type : null, at: nowISO() };
+            GM_setValue(FORMAT_KEY, f);
+            return f;
+          }
+          if (total === 0) continue;
+        } catch { /* siguiente candidato */ }
+        await sleep(400);
+      }
+    }
+    console.warn('[UI] formatos probados', tried);
+    return null;
+  }
+
+  function provinceSelection() {
+    const dep = cfg.provDep || 'LIMA', prov = cfg.provName || 'LIMA';
+    const ops = cfg.provOps || ['venta', 'alquiler'];
+    return { dep, prov, ops };
+  }
+  function captureProvince() {
+    const { dep, prov, ops } = provinceSelection();
+    if (!ops.length) return ui.toast('Elige al menos una operación (venta o alquiler).', 'warn');
+    const pending = GM_getValue(QUEUE_KEY, []).filter((x) => !x.done);
+    const resumeSame = pending.length && pending.every((x) => x.hint && x.hint.dep === dep && x.hint.prov === prov);
+    if (resumeSame) { const win = openDashWindow(); return runExclusive(async () => { await captureQueue(); if (!abortFlag) { if (cfg.autoEnrich) await enrichLoop(); flushDB(); if (!abortFlag) await sendToDashboard(win); } }); }
+    if (pending.length && !confirm(`Hay ${pending.length} búsquedas pendientes en la cola. ¿Reemplazarlas por la provincia de ${pretty(prov)}?`)) return;
+    const win = openDashWindow();
+    runExclusive(async () => {
+      abortFlag = false;
+      const f = await resolveFormat(dep, prov);
+      if (!f) {
+        dashMessage('No se pudo reconocer el formato de búsqueda de urbania.');
+        ui.toast('No pude reconocer el formato de las búsquedas de urbania. Abre la búsqueda de cualquier distrito (venta de departamentos, por ejemplo) y vuelve a pulsar «Capturar provincia»: el capturador aprende el formato de esa página.', 'warn');
+        return;
+      }
+      const items = [];
+      for (const name of UBIGEO[dep][prov]) for (const op of ops) {
+        const hint = { dep, prov, name };
+        const title = `${pretty(name)} · ${op}`;
+        if (f.generic) {
+          const make = buildSearch(f.template, { ...hint, op, type: '{type}' });
+          items.push({ url: buildSearch(f.template, { ...hint, op, type: f.generic }), title, hint, make, split: true, types: SPLIT_TYPES, done: false });
+        } else {
+          for (const t of SPLIT_TYPES) items.push({ url: buildSearch(f.template, { ...hint, op, type: t }), title: `${title} · ${t.replace(/-/g, ' ')}`, hint, done: false });
+        }
+      }
+      GM_setValue(QUEUE_KEY, items);
+      ui.refresh();
+      await captureQueue();
+      if (abortFlag) { dashMessage('Captura detenida. Pulsa de nuevo «Capturar provincia» para continuar donde quedó.'); return; }
+      if (cfg.autoEnrich) await enrichLoop();
+      if (abortFlag) return;
+      flushDB();
+      await sendToDashboard(win);
+    });
   }
 
   /** Flujo principal: capturar todo → (fichas) → enviar al tablero clasificado. */
@@ -723,8 +976,8 @@
     runExclusive(async () => {
       const r = await captureAll();
       if (r && r.needsCrawl) {
-        dashMessage('La página requiere recorrido por navegación. Continúa en la pestaña de urbania.pe.');
-        return startCrawl({ sendAfter: true });
+        dashMessage(`Faltan ${r.pending.length} páginas: se leerán abriéndolas en la pestaña de urbania.pe. No la cierres; el envío es automático al terminar.`);
+        return startCrawl({ sendAfter: true, from: r });
       }
       if (abortFlag) { dashMessage('Captura detenida. Puedes enviar lo capturado desde el panel.'); return; }
       if (cfg.autoEnrich) await enrichLoop();
@@ -735,7 +988,7 @@
   function captureOnly() {
     runExclusive(async () => {
       const r = await captureAll();
-      if (r && r.needsCrawl) return startCrawl({ sendAfter: false });
+      if (r && r.needsCrawl) return startCrawl({ sendAfter: false, from: r });
       if (!abortFlag && cfg.autoEnrich) await enrichLoop();
     });
   }
@@ -752,38 +1005,59 @@
   function queueClear() { GM_setValue(QUEUE_KEY, []); ui.refresh(); }
 
   /* Recorrido por navegación (respaldo cuando las páginas se generan en el navegador). */
+  /* Lee por navegación (abriendo cada página en esta pestaña) las páginas que no
+   * se pudieron descargar en segundo plano. El estado sobrevive a cada recarga. */
   function startCrawl(opts = {}) {
-    GM_setValue(CRAWL_KEY, { active: true, page: 1, maxPages: cfg.maxPages > 0 ? cfg.maxPages : 0, startUrl: location.href, found: 0, added: 0, sendAfter: !!opts.sendAfter });
-    crawlStep();
+    const r = opts.from || {};
+    const base = r.base || firstPageUrl(location.href);
+    const template = r.template || pageTemplates(document, base)[0];
+    const pending = r.pending && r.pending.length ? r.pending.slice() : [];
+    const st = { active: true, base, template, pending, done: 0, total: pending.length, found: r.found || 0, added: r.added || 0, sendAfter: !!opts.sendAfter, follow: !pending.length, page: 1 };
+    if (st.follow) { st.page = 1; GM_setValue(CRAWL_KEY, st); return crawlStep(); }
+    GM_setValue(CRAWL_KEY, st);
+    flushDB();
+    location.href = pageUrl(template, pending[0]);
   }
-  function stopCrawl(msg) {
+  function stopCrawl(msg, noSend) {
     const st = GM_getValue(CRAWL_KEY, null);
     GM_deleteValue(CRAWL_KEY);
-    if (st) logRun({ type: 'crawl', pages: st.page, found: st.found, added: st.added, url: st.startUrl });
+    if (st) logRun({ type: 'crawl', pages: st.done, found: st.found, added: st.added, url: st.base });
     ui.progress(null);
     ui.setBusy(false);
     if (msg) ui.toast(msg, 'ok');
-    if (st && st.sendAfter) ui.highlightSend();
     ui.refresh();
+    if (st && st.sendAfter && !noSend) runExclusive(() => sendToDashboard(null));
   }
   async function crawlStep() {
     const st = GM_getValue(CRAWL_KEY, null);
     if (!st || !st.active) return;
     ui.setBusy(true);
-    await waitForCards(8000);
+    await waitForCards(10000);
     await autoScroll();
     const { listings } = scrapeDocument(document, location.href);
     const r = upsert(listings);
-    st.found += listings.length; st.added += r.added;
-    const lim = st.maxPages > 0 ? st.maxPages : Infinity;
-    ui.progress(`Recorrido por navegación · página ${st.page} · ${fmt(st.found)} avisos`, Number.isFinite(lim) ? st.page / lim : 0.5);
-    if (!listings.length || st.page >= lim) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`Recorrido terminado: ${fmt(st.found)} avisos (${fmt(st.added)} nuevos).`); }
-    const nxt = nextPageUrl(document, location.href, st.page + 1);
-    if (!nxt || nxt === location.href) { GM_setValue(CRAWL_KEY, st); return stopCrawl(`Recorrido terminado: ${fmt(st.found)} avisos (${fmt(st.added)} nuevos).`); }
-    st.page++;
+    st.found += r.added; st.added += r.added; st.done++;
+    const end = () => { GM_setValue(CRAWL_KEY, st); stopCrawl(`Recorrido completo: ${fmt(allListings().length)} avisos guardados (${fmt(st.added)} nuevos).`); };
+    if (st.follow) {
+      // Sin plantilla conocida: seguir el enlace «siguiente» hasta el final.
+      ui.progress(`Recorriendo páginas · página ${st.page} · ${fmt(st.found)} avisos`, 0.5);
+      const lim = pageLimit();
+      if (!listings.length || st.page >= lim) return end();
+      const nxt = nextPageUrl(document, location.href, st.page + 1);
+      if (!nxt || nxt === location.href) return end();
+      st.page++; GM_setValue(CRAWL_KEY, st);
+      await sleep(jitter(cfg.delayMs));
+      flushDB();
+    if (GM_getValue(CRAWL_KEY, null)) location.href = nxt;
+      return;
+    }
+    st.pending.shift();
+    ui.progress(`Leyendo páginas restantes · ${st.done} de ${st.total} · ${fmt(allListings().length)} avisos guardados`, st.done / st.total);
+    if (!st.pending.length) return end();
     GM_setValue(CRAWL_KEY, st);
     await sleep(jitter(cfg.delayMs));
-    if (GM_getValue(CRAWL_KEY, null)) location.href = nxt;
+    flushDB();
+    if (GM_getValue(CRAWL_KEY, null)) location.href = pageUrl(st.template, st.pending[0]);
   }
 
   function waitForCards(timeout) {
@@ -1042,6 +1316,14 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   .btn.pulse{border-color:#101828;box-shadow:0 0 0 3px rgba(16,24,40,.12)}
   .sec{display:flex;align-items:center;justify-content:space-between;margin:16px 0 8px;font-size:12px;font-weight:600;color:#344054}
   .sec span{font-weight:500;color:#667085}
+  .provbox{border:1px solid #eaecf0;border-radius:10px;padding:12px;margin-bottom:14px}
+  .provbox .sec{margin-top:0}
+  .provbox select{width:100%;height:34px;padding:0 8px;border:1px solid #d0d5dd;border-radius:8px;font-size:12.5px;color:#101828;background:#fff}
+  .provbox .sel{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .provbox .ops{display:flex;gap:16px;margin:10px 0 4px;font-size:12.5px;color:#344054}
+  .provbox .ops label{display:flex;gap:6px;align-items:center;cursor:pointer}
+  .provbox .hint{font-size:11.5px;color:#667085;margin:4px 0 10px;line-height:1.4}
+  .cur.off{display:none}
   .prog{display:none;margin-top:14px;padding:12px;border:1px solid #eaecf0;border-radius:10px;background:#f9fafb}
   .prog.on{display:block}
   .prog p{margin:0 0 8px;font-size:12.5px;color:#344054;line-height:1.4}
@@ -1081,10 +1363,20 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
         <div class="stat"><b data-k="search">0</b><span>Esta búsqueda</span></div>
         <div class="stat"><b data-k="detail">0</b><span>Con ficha</span></div>
       </div>
+      <div class="provbox">
+        <div class="sec">Provincia completa <span data-k="provCount"></span></div>
+        <div class="sel"><select data-k="dep" aria-label="Departamento"></select><select data-k="prov" aria-label="Provincia"></select></div>
+        <div class="ops"><label><input type="checkbox" data-op="venta">Venta</label><label><input type="checkbox" data-op="alquiler">Alquiler</label></div>
+        <div class="hint" data-k="provHint"></div>
+        <button class="primary" data-a="prov">${svg('send')}<span data-k="provLabel">Capturar provincia y enviar</span></button>
+      </div>
+      <div class="cur" data-k="cur">
+      <div class="sec" style="margin-top:0">Búsqueda abierta</div>
       <button class="primary" data-a="go">${svg('send')}<span data-k="goLabel">Capturar todo y enviar</span></button>
       <div class="row">
         <button class="btn" data-a="capture">${svg('down')}Solo capturar</button>
         <button class="btn" data-a="send">${svg('send')}Enviar al tablero</button>
+      </div>
       </div>
       <div class="sec">Cola de búsquedas <span data-k="queue">vacía</span></div>
       <div class="row" style="margin-top:0">
@@ -1143,13 +1435,14 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
 
     const actions = {
       update: () => installUpdate(),
+      prov: () => captureProvince(),
       checkUpd: () => checkUpdate(true).then((v) => { if (!v) toast('No se pudo consultar GitHub. Revisa tu conexión.', 'warn'); else if (cmpVer(v, VERSION) <= 0) toast(`Tienes la última versión (v${VERSION}).`); }),
       go: () => captureAndSend(),
       capture: () => captureOnly(),
       send: () => { q('[data-a="send"]').classList.remove('pulse'); sendNow(); },
       qadd: () => queueAdd(),
       qclear: () => { if (confirm('¿Vaciar la cola de búsquedas?')) queueClear(); },
-      stop: () => { abortFlag = true; if (GM_getValue(CRAWL_KEY, null)) stopCrawl('Recorrido detenido.'); else toast('Deteniendo… El progreso queda guardado para reanudar.', 'ok'); },
+      stop: () => { abortFlag = true; if (GM_getValue(CRAWL_KEY, null)) stopCrawl('Recorrido detenido. Lo capturado queda guardado.', true); else toast('Deteniendo… El progreso queda guardado para reanudar.', 'ok'); },
       min: () => wrap.classList.remove('open'),
       cfg: () => (q('.cfg').classList.contains('on') ? q('.cfg').classList.remove('on') : openSettings()),
       cfgClose: () => q('.cfg').classList.remove('on'),
@@ -1192,10 +1485,10 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
       dashProgress(msg, frac);
     }
     function setBusy(on) {
-      for (const a of ['go', 'capture', 'send', 'qadd', 'qclear', 'clear']) { const b = q(`[data-a="${a}"]`); if (b) b.disabled = on; }
+      for (const a of ['go', 'prov', 'capture', 'send', 'qadd', 'qclear', 'clear']) { const b = q(`[data-a="${a}"]`); if (b) b.disabled = on; }
     }
     function highlightSend() { wrap.classList.add('open'); q('[data-a="send"]').classList.add('pulse'); }
-    function refresh() {
+    let refresh = function () {
       const all = allListings();
       const key = searchKey(location.href);
       const total = readTotal(document);
@@ -1211,7 +1504,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
       const cards = findCards(document).cards.length;
       q('[data-k="ctx"]').innerHTML = cards
         ? `Búsqueda actual: <b>${total ? fmt(total) + ' resultados' : cards + ' avisos en esta página'}</b>. Se recorrerán todas las páginas${cfg.autoEnrich ? ' y sus fichas' : ''}.`
-        : 'Abre una página de resultados de búsqueda de urbania.pe para capturar.';
+        : 'Elige una provincia y captúrala completa, distrito por distrito. No hace falta abrir una búsqueda.';
     }
     function showUpdate(latest) {
       const box = q('[data-k="upd"]'); if (!box) return;
@@ -1219,7 +1512,34 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
       if (latest) set('updMsg', `Nueva versión v${latest} publicada en GitHub (tienes v${VERSION}).`);
       q('.fab').classList.toggle('has-upd', !!latest);
     }
-    return { toast, progress, refresh, setBusy, highlightSend, openSettings, showUpdate };
+    // Selector de provincia
+    const depSel = q('[data-k="dep"]'), provSel = q('[data-k="prov"]');
+    depSel.innerHTML = Object.keys(UBIGEO).sort().map((d) => `<option value="${d}">${pretty(d)}</option>`).join('');
+    const fillProv = () => {
+      const provs = Object.keys(UBIGEO[depSel.value]).sort();
+      provSel.innerHTML = provs.map((p) => `<option value="${p}">${pretty(p)}</option>`).join('');
+      if (provs.includes(cfg.provName)) provSel.value = cfg.provName; else provSel.value = provs.includes(depSel.value) ? depSel.value : provs[0];
+    };
+    depSel.value = provinceSelection().dep; fillProv();
+    const opsSel = () => [...root.querySelectorAll('[data-op]')].filter((x) => x.checked).map((x) => x.getAttribute('data-op'));
+    root.querySelectorAll('[data-op]').forEach((x) => { x.checked = provinceSelection().ops.includes(x.getAttribute('data-op')); });
+    const saveProv = () => { cfg.provDep = depSel.value; cfg.provName = provSel.value; cfg.provOps = opsSel(); saveCfg(); refresh(); };
+    depSel.addEventListener('change', () => { fillProv(); saveProv(); });
+    provSel.addEventListener('change', saveProv);
+    root.querySelectorAll('[data-op]').forEach((x) => x.addEventListener('change', saveProv));
+    const baseRefresh = refresh;
+    refresh = function () {
+      baseRefresh();
+      const { dep, prov, ops } = provinceSelection();
+      const n = UBIGEO[dep][prov].length;
+      set('provCount', `${n} distritos`);
+      set('provHint', `Recorre todas las páginas de los ${n} distritos de ${pretty(prov)}${ops.length ? ` (${ops.join(' y ')})` : ''} y envía todo al tablero. No necesitas abrir ninguna búsqueda.`);
+      const queue = GM_getValue(QUEUE_KEY, []);
+      const left = queue.filter((x) => !x.done && x.hint && x.hint.dep === dep && x.hint.prov === prov).length;
+      set('provLabel', left ? `Continuar ${pretty(prov)} (${left} búsquedas pendientes)` : `Capturar ${pretty(prov)} y enviar`);
+      q('[data-k="cur"]').classList.toggle('off', !findCards(document).cards.length);
+    };
+    return { toast, progress, refresh: () => refresh(), setBusy, highlightSend, openSettings, showUpdate };
   })();
 
   /* =========================================================================

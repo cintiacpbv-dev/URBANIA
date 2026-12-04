@@ -27,6 +27,9 @@ export function rowsFor(listings, cls = new Map()) {
     Tipo: l.propertyType,
     Título: l.title,
     Distrito: l.district,
+    Provincia: l.province || null,
+    Departamento: l.department || null,
+    'Urbanización / zona': l.neighborhood || null,
     Ciudad: l.city,
     Dirección: l.address,
     'Precio original': l.price,
@@ -104,7 +107,7 @@ export async function exportXLSX(listings, universe, thr, cls = classify(univers
     { Métrica: 'Tipo de cambio usado (PEN/USD)', Valor: state.fx },
     { Métrica: 'Generado', Valor: new Date().toLocaleString('es-PE') },
   ], [36, 18]);
-  add('Inventario', rowsFor(listings, cls), [12, 10, 14, 40, 18, 10, 30, 14, 8, 14, 10, 10, 10, 14, 8, 8, 8, 10, 14, 24, 10, 8, 10, 10, 22, 22, 10, 18, 12, 14, 12, 18, 50]);
+  add('Inventario', rowsFor(listings, cls), [12, 10, 14, 40, 18, 12, 12, 24, 10, 30, 14, 8, 14, 10, 10, 10, 14, 8, 8, 8, 10, 14, 24, 10, 8, 10, 10, 22, 22, 10, 18, 12, 14, 12, 18, 50]);
   // Hoja de clasificación: conteos por cada dimensión
   const dims = [['Posición vs. mercado', 'position'], ['Segmento de precio', 'tier'], ['Tamaño', 'size'], ['Antigüedad del aviso', 'freshness'], ['Dormitorios', 'beds']];
   const classRows = [];

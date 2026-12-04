@@ -43,7 +43,18 @@ Tablero desplegado: **https://urbaniaprueba.vercel.app**. Para probarlo en local
 - Tampermonkey instala la versión nueva por su cuenta según su intervalo de revisión. Para que sea más frecuente: Tampermonkey → Configuración → modo *Avanzado* → **Comprobar actualizaciones de scripts** → *Cada 6 horas* (o menos).
 - Además, al abrir urbania.pe el capturador consulta GitHub (cada 30 min como máximo). Si hay una versión nueva, aparece un aviso en el panel con el botón **Actualizar** y un punto azul en el botón *Capturador*. También está **Buscar actualización** en el pie del panel y en el menú de Tampermonkey.
 
-## 3. Capturar y enviar
+## 3. Capturar una provincia completa
+
+Desde cualquier página de urbania.pe (también la de inicio), en **Provincia completa** elige departamento y provincia, marca venta y/o alquiler y pulsa **Capturar … y enviar**.
+
+- El capturador genera una búsqueda por cada distrito de la provincia (catálogo de ubigeo del INEI incluido) y recorre **todas** sus páginas.
+- Reconoce el formato de las URLs de urbania a partir de enlaces reales del sitio y lo verifica con una búsqueda de prueba.
+- Si una búsqueda no deja ver todos sus resultados, la divide sola por tipo de inmueble.
+- Las búsquedas vacías o redirigidas a otra zona se omiten. Las que fallan se reintentan al final.
+- Cada aviso queda con su distrito, provincia, departamento y urbanización, aunque la tarjeta muestre primero la urbanización.
+- Si se detiene, el botón pasa a **Continuar … (N búsquedas pendientes)**.
+
+## 4. Capturar la búsqueda abierta
 
 En urbania.pe abre una búsqueda de resultados y pulsa **Capturador** (esquina inferior derecha).
 
