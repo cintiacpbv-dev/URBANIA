@@ -1,0 +1,53 @@
+# Incrementa @version del capturador cada vez que cambia en la rama principal.
+# Tampermonkey solo instala una actualización si @version sube, así que cualquier
+# cambio subido a GitHub sin subir la versión se publica igual como versión nueva.
+name: Versión del capturador
+
+on:
+  push:
+    paths:
+      - 'userscript/urbania-scraper.user.js'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: userscript-version-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Subir versión si no cambió
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          FILE=userscript/urbania-scraper.user.js
+          ver() { grep -m1 -oP '^//\s*@version\s+\K[0-9.]+' ; }
+          NOW=$(ver < "$FILE")
+          if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
+            PREV=""
+          else
+            PREV=$(git show "$BEFORE:$FILE" 2>/dev/null | ver || true)
+          fi
+          echo "Versión anterior: ${PREV:-ninguna} · actual: $NOW"
+          if [ -n "$PREV" ] && [ "$(printf '%s\n%s\n' "$PREV" "$NOW" | sort -V | tail -1)" = "$NOW" ] && [ "$PREV" != "$NOW" ]; then
+            echo "La versión ya subió en este cambio; nada que hacer."; exit 0
+          fi
+          BASE=$(printf '%s\n%s\n' "${PREV:-0}" "$NOW" | sort -V | tail -1)
+          IFS=. read -r MA MI PA <<< "$BASE"
+          NEW="${MA:-0}.${MI:-0}.$(( ${PA:-0} + 1 ))"
+          sed -i -E "0,/^(\/\/\s*@version\s+)[0-9.]+/s//\1${NEW}/" "$FILE"
+          sed -i -E "s/(GM_info\.script\.version\) \|\| ')[0-9.]+(')/\1${NEW}\2/" "$FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Capturador v${NEW}"
+          git push
+          echo "Publicada la versión $NEW"

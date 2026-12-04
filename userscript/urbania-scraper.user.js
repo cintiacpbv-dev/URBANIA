@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urbania Intelligence · Capturador
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      2.0.0
+// @version      2.1.0
 // @description  Captura todos los avisos de una búsqueda de urbania.pe (precios, áreas, ubicación, anunciante) y los envía clasificados al tablero de Urbania Intelligence.
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
@@ -13,9 +13,11 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @connect      vercel.app
+// @connect      raw.githubusercontent.com
 // @connect      *
-// @downloadURL  https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js
-// @updateURL    https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js
+// @downloadURL  https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js
+// @updateURL    https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js
+// @supportURL   https://github.com/cintiacpbv-dev/urbania
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -26,7 +28,12 @@
   /* =========================================================================
    * 0. CONFIGURACIÓN
    * ========================================================================= */
-  const VERSION = '2.0.0';
+  // La versión sale de la cabecera (@version), que GitHub Actions incrementa en cada cambio.
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.1.0';
+  // Fuente de actualizaciones: el archivo en la rama principal de GitHub.
+  const UPDATE_URL = 'https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js';
+  const UPDATE_KEY = 'ui_update_v1';
+  const UPDATE_EVERY_MS = 30 * 60 * 1000; // revisa GitHub como máximo cada 30 min
   const DB_KEY = 'ui_db_v1';
   const CFG_KEY = 'ui_cfg_v1';
   const CRAWL_KEY = 'ui_crawl_v1';
@@ -1013,6 +1020,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   .fab .cnt{font-weight:500;color:#98a2b3;font-variant-numeric:tabular-nums}
   .panel{width:360px;max-height:84vh;overflow:auto;background:#fff;color:#101828;border:1px solid #e4e7ec;border-radius:12px;box-shadow:0 16px 48px rgba(16,24,40,.18);display:none}
   .open .panel{display:block}.open .fab{display:none}
+  .fab.has-upd::after{content:"";position:absolute;top:-4px;right:-4px;width:10px;height:10px;border-radius:50%;background:#2e90fa;border:2px solid #fff}
   header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #eaecf0}
   .logo{width:30px;height:30px;border-radius:8px;background:#101828;color:#fff;display:grid;place-items:center}
   header b{display:block;font-size:14px}header small{display:block;font-size:12px;color:#667085}
@@ -1040,6 +1048,9 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   .bar{height:6px;border-radius:3px;background:#eaecf0;overflow:hidden}
   .bar i{display:block;height:100%;width:0;background:#101828;transition:width .3s}
   .prog .stop{margin-top:10px;height:30px;width:100%}
+  .upd{display:none;align-items:center;gap:10px;margin-bottom:12px;padding:9px 10px 9px 12px;border-radius:8px;background:#eff8ff;border:1px solid #b2ddff;font-size:12.5px;color:#194185;line-height:1.35}
+  .upd.on{display:flex}.upd span{flex:1}
+  .upd button{height:28px;padding:0 10px;border-radius:6px;border:0;background:#175cd3;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
   .links{display:flex;gap:14px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid #eaecf0}
   .links button{border:0;background:none;padding:0;font-size:12.5px;color:#475467;cursor:pointer}
   .links button:hover{color:#101828;text-decoration:underline}
@@ -1063,6 +1074,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   <div class="panel" role="dialog" aria-label="Capturador Urbania Intelligence">
     <header><div class="logo">${svg('logo', 18)}</div><div><b>Urbania Intelligence</b><small>Capturador de avisos · v${VERSION}</small></div><button class="icon-btn" data-a="min" title="Minimizar">${svg('min')}</button></header>
     <div class="body">
+      <div class="upd" data-k="upd"><span data-k="updMsg"></span><button data-a="update">Actualizar</button></div>
       <div class="ctx" data-k="ctx"></div>
       <div class="stats">
         <div class="stat"><b data-k="total">0</b><span>Guardados</span></div>
@@ -1097,6 +1109,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
         <button data-a="cfg">Ajustes</button>
         <button data-a="backup">Respaldo JSON</button>
         <button data-a="diag">Diagnóstico</button>
+        <button data-a="checkUpd">Buscar actualización</button>
         <button class="danger" data-a="clear">Borrar datos</button>
       </div>
     </div>
@@ -1129,6 +1142,8 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
     }
 
     const actions = {
+      update: () => installUpdate(),
+      checkUpd: () => checkUpdate(true).then((v) => { if (!v) toast('No se pudo consultar GitHub. Revisa tu conexión.', 'warn'); else if (cmpVer(v, VERSION) <= 0) toast(`Tienes la última versión (v${VERSION}).`); }),
       go: () => captureAndSend(),
       capture: () => captureOnly(),
       send: () => { q('[data-a="send"]').classList.remove('pulse'); sendNow(); },
@@ -1198,14 +1213,61 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
         ? `Búsqueda actual: <b>${total ? fmt(total) + ' resultados' : cards + ' avisos en esta página'}</b>. Se recorrerán todas las páginas${cfg.autoEnrich ? ' y sus fichas' : ''}.`
         : 'Abre una página de resultados de búsqueda de urbania.pe para capturar.';
     }
-    return { toast, progress, refresh, setBusy, highlightSend, openSettings };
+    function showUpdate(latest) {
+      const box = q('[data-k="upd"]'); if (!box) return;
+      box.classList.toggle('on', !!latest);
+      if (latest) set('updMsg', `Nueva versión v${latest} publicada en GitHub (tienes v${VERSION}).`);
+      q('.fab').classList.toggle('has-upd', !!latest);
+    }
+    return { toast, progress, refresh, setBusy, highlightSend, openSettings, showUpdate };
   })();
+
+  /* =========================================================================
+   * 9b. ACTUALIZACIÓN AUTOMÁTICA DESDE GITHUB
+   * Tampermonkey instala solo las versiones nuevas (@updateURL) según su intervalo
+   * de revisión. Además, el capturador consulta GitHub al cargar y avisa en el
+   * panel apenas hay una versión publicada, con un botón para instalarla ya.
+   * ========================================================================= */
+  function cmpVer(a, b) {
+    const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d > 0 ? 1 : -1; }
+    return 0;
+  }
+  function checkUpdate(force) {
+    const st = GM_getValue(UPDATE_KEY, {});
+    if (!force && st.checkedAt && Date.now() - st.checkedAt < UPDATE_EVERY_MS) {
+      ui.showUpdate(st.latest && cmpVer(st.latest, VERSION) > 0 ? st.latest : null);
+      return Promise.resolve(st.latest || null);
+    }
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: 'GET', url: `${UPDATE_URL}?t=${Date.now()}`, timeout: 15000,
+        headers: { 'Cache-Control': 'no-cache' },
+        onload: (r) => {
+          const m = r.status === 200 && /^\/\/\s*@version\s+([\d.]+)/m.exec(r.responseText || '');
+          if (!m) return resolve(null);
+          GM_setValue(UPDATE_KEY, { checkedAt: Date.now(), latest: m[1] });
+          ui.showUpdate(cmpVer(m[1], VERSION) > 0 ? m[1] : null);
+          resolve(m[1]);
+        },
+        onerror: () => resolve(null), ontimeout: () => resolve(null),
+      });
+    });
+  }
+  function installUpdate() {
+    // Tampermonkey intercepta la URL .user.js y muestra su pantalla de actualización (un clic).
+    window.open(UPDATE_URL, '_blank');
+    GM_deleteValue(UPDATE_KEY);
+    ui.toast('Confirma la actualización en la pestaña de Tampermonkey y luego recarga esta página.');
+  }
 
   /* =========================================================================
    * 10. ARRANQUE
    * ========================================================================= */
   GM_registerMenuCommand('Abrir capturador', () => ui.refresh() || document.getElementById('urbania-intelligence').shadowRoot.querySelector('.fab').click());
   GM_registerMenuCommand('Configurar URL del tablero', () => ui.openSettings());
+  GM_registerMenuCommand('Buscar actualización', () => checkUpdate(true).then((v) => v && cmpVer(v, VERSION) > 0 ? installUpdate() : ui.toast(v ? `Tienes la última versión (v${VERSION}).` : 'No se pudo consultar GitHub.', v ? '' : 'warn')));
+  checkUpdate(false);
 
   ui.refresh();
   if (GM_getValue(CRAWL_KEY, null)) crawlStep();

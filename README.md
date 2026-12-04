@@ -33,8 +33,15 @@ Tablero desplegado: **https://urbaniaprueba.vercel.app**. Para probarlo en local
 ## 2. Instalar el capturador
 
 1. Instala la extensión [Tampermonkey](https://www.tampermonkey.net/).
-2. Abre `https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js`. Tampermonkey te ofrecerá instalarlo; las actualizaciones llegan desde esa misma dirección.
+2. Abre `https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js` (o la copia en `https://urbaniaprueba.vercel.app/userscript/urbania-scraper.user.js`). Tampermonkey te ofrecerá instalarlo.
 3. La URL del tablero (`https://urbaniaprueba.vercel.app`) ya viene configurada. Puedes cambiarla en **Ajustes** del capturador y pulsar **Probar** para verificarla.
+
+### Actualizaciones automáticas desde GitHub
+
+- El capturador se actualiza desde el archivo publicado en GitHub (`@updateURL`), no desde Vercel.
+- Cada vez que se sube un cambio de `userscript/urbania-scraper.user.js` a la rama principal, la acción **Versión del capturador** (`.github/workflows/userscript-version.yml`) incrementa `@version` si no se hizo a mano. Tampermonkey solo actualiza cuando la versión sube.
+- Tampermonkey instala la versión nueva por su cuenta según su intervalo de revisión. Para que sea más frecuente: Tampermonkey → Configuración → modo *Avanzado* → **Comprobar actualizaciones de scripts** → *Cada 6 horas* (o menos).
+- Además, al abrir urbania.pe el capturador consulta GitHub (cada 30 min como máximo). Si hay una versión nueva, aparece un aviso en el panel con el botón **Actualizar** y un punto azul en el botón *Capturador*. También está **Buscar actualización** en el pie del panel y en el menú de Tampermonkey.
 
 ## 3. Capturar y enviar
 
