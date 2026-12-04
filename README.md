@@ -43,6 +43,20 @@ Tablero desplegado: **https://urbaniaprueba.vercel.app**. Para probarlo en local
 - Tampermonkey instala la versión nueva por su cuenta según su intervalo de revisión. Para que sea más frecuente: Tampermonkey → Configuración → modo *Avanzado* → **Comprobar actualizaciones de scripts** → *Cada 6 horas* (o menos).
 - Además, al abrir urbania.pe el capturador consulta GitHub (cada 30 min como máximo). Si hay una versión nueva, aparece un aviso en el panel con el botón **Actualizar** y un punto azul en el botón *Capturador*. También está **Buscar actualización** en el pie del panel y en el menú de Tampermonkey.
 
+## Velocidad de lectura
+
+Desde la versión 3.0 el capturador descarga **varias páginas y varios distritos a la vez** (antes, una página cada ~1,7 s). En pruebas con latencia de 250 ms por página:
+
+| Prueba | Antes | Ahora (Rápida) | Ahora (Máxima) |
+|---|---|---|---|
+| 12 distritos, 1.890 avisos | 116,8 s | 4,7 s | — |
+| 8 distritos, 13.500 avisos | ~790 s | 20,9 s | 10,5 s |
+
+- La cantidad de solicitudes simultáneas se ajusta sola: sube mientras urbania responde bien y baja a la mitad, con una pausa breve, si responde 429/403/503 o muestra la verificación de Cloudflare.
+- Si la descarga en segundo plano queda bloqueada, una búsqueda individual termina abriendo las páginas en la pestaña; una captura por zona hace una pausa de 30 s y sigue con una solicitud a la vez.
+- En **Ajustes → Velocidad**: *Máxima* (hasta 16 a la vez), *Rápida* (hasta 10, predeterminada), *Normal* (hasta 4) o *Prudente* (1 por vez, como antes).
+- Las fichas completas también se abren en paralelo.
+
 ## 3. Capturar una provincia completa
 
 Desde cualquier página de urbania.pe (también la de inicio), en **Provincia completa** elige **Lima Metropolitana y Callao** (opción predeterminada, 51 distritos) o cualquier departamento y provincia del Perú, marca venta y/o alquiler y pulsa **Capturar … y enviar**.

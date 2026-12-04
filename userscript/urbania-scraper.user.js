@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urbania Intelligence · Capturador
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      2.5.0
+// @version      3.0.0
 // @description  Captura todos los avisos de una búsqueda de urbania.pe (precios, áreas, ubicación, anunciante) y los envía clasificados al tablero de Urbania Intelligence.
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
@@ -29,7 +29,7 @@
    * 0. CONFIGURACIÓN
    * ========================================================================= */
   // La versión sale de la cabecera (@version), que GitHub Actions incrementa en cada cambio.
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.5.0';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '3.0.0';
   // Fuente de actualizaciones: el archivo en la rama principal de GitHub.
   const UPDATE_URL = 'https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js';
   const UPDATE_KEY = 'ui_update_v1';
@@ -41,7 +41,8 @@
   const DEFAULT_CFG = {
     dashboardUrl: 'https://urbaniaprueba.vercel.app', // tablero desplegado en Vercel
     maxPages: 0,           // 0 = sin límite: recorre TODAS las páginas de la búsqueda
-    delayMs: 1200,         // pausa entre páginas (sé amable con el servidor)
+    delayMs: 60,           // separación mínima entre solicitudes (ms)
+    speed: 'rapida',       // rapida | maxima | normal | prudente (solicitudes simultáneas)
     detailLimit: 0,        // 0 = todas las fichas pendientes
     autoEnrich: false,     // abrir las fichas automáticamente al terminar una captura
     showBadges: true,      // insertar badges de precio/m² sobre cada aviso
@@ -99,6 +100,11 @@
   if (cfg.cfgVersion < 3) {
     if (!cfg.dashboardUrl || /urbania-dashboard\.vercel\.app/.test(cfg.dashboardUrl)) cfg.dashboardUrl = DEFAULT_CFG.dashboardUrl;
     cfg.cfgVersion = 3; saveCfg();
+  }
+  // Migración v3 → v4: lectura en paralelo; la antigua pausa de 1,2 s entre páginas ya no aplica.
+  if (cfg.cfgVersion < 4) {
+    cfg.delayMs = DEFAULT_CFG.delayMs; cfg.speed = DEFAULT_CFG.speed;
+    cfg.cfgVersion = 4; saveCfg();
   }
 
   /* =========================================================================
@@ -570,7 +576,7 @@
   // Base en memoria: con decenas de miles de avisos, reescribirla en cada página sería lento.
   let dbCache = null, dbDirty = false, dbTimer = null;
   function loadDB() { if (!dbCache) dbCache = GM_getValue(DB_KEY, { listings: {}, runs: [] }); return dbCache; }
-  function saveDB(db) { dbCache = db; dbDirty = true; if (!dbTimer) dbTimer = setTimeout(flushDB, 5000); }
+  function saveDB(db) { dbCache = db; dbDirty = true; if (!dbTimer) dbTimer = setTimeout(flushDB, busy ? 15000 : 3000); }
   function flushDB() { clearTimeout(dbTimer); dbTimer = null; if (dbDirty) { GM_setValue(DB_KEY, dbCache); dbDirty = false; } }
   window.addEventListener('pagehide', flushDB);
   window.addEventListener('beforeunload', flushDB);
@@ -630,25 +636,75 @@
     return u.href;
   }
 
-  /** Descarga con reintentos y espera progresiva ante bloqueos temporales (429/403/5xx/red). */
-  async function fetchDoc(url, tries = 4) {
-    let wait = Math.max(3000, cfg.delayMs * 3);
-    for (let i = 1; ; i++) {
-      try {
-        const res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'text/html' } });
-        if (res.status === 404) throw Object.assign(new Error('HTTP 404'), { fatal: true });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const html = await res.text();
-        if (/<title>\s*(Just a moment|Attention Required)/i.test(html)) throw new Error('verificación de Cloudflare');
-        return { doc: new DOMParser().parseFromString(html, 'text/html'), html, finalUrl: res.url };
-      } catch (e) {
-        if (e.fatal || i >= tries || abortFlag) throw e;
-        ui.toast(`${e.message}: reintento ${i} de ${tries - 1} en ${Math.round(wait / 1000)} s`, 'warn');
-        await sleep(wait);
-        wait *= 2;
-      }
+  /* ---- Motor de descarga en paralelo -------------------------------------
+   * Varias páginas a la vez con un límite de solicitudes simultáneas que se ajusta
+   * solo: sube mientras el sitio responde bien y baja a la mitad (con una pausa)
+   * en cuanto aparece un 429/403/503 o la verificación de Cloudflare. */
+  const SPEEDS = { maxima: { start: 10, max: 16, gap: 10 }, rapida: { start: 6, max: 10, gap: 40 }, normal: { start: 3, max: 4, gap: 150 }, prudente: { start: 1, max: 1, gap: 1200 } };
+  const NET = { conc: 6, max: 10, gap: 60, active: 0, lastStart: 0, ok: 0, coolUntil: 0, pages: 0, throttled: 0, lastToast: 0 };
+  function netReset() {
+    const sp = SPEEDS[cfg.speed] || SPEEDS.rapida;
+    Object.assign(NET, { conc: sp.start, max: sp.max, gap: sp.gap, minGap: sp.gap, active: 0, ok: 0, coolUntil: 0, pages: 0, throttled: 0, streak: 0, blocked: false });
+  }
+  netReset();
+  async function netAcquire() {
+    for (;;) {
+      if (abortFlag) throw Object.assign(new Error('detenido'), { aborted: true });
+      const now = Date.now();
+      if (now < NET.coolUntil) { await sleep(Math.min(500, NET.coolUntil - now)); continue; }
+      if (NET.active < NET.conc && now - NET.lastStart >= NET.gap) { NET.active++; NET.lastStart = now; return; }
+      await sleep(Math.max(10, Math.min(200, NET.gap - (now - NET.lastStart))));
     }
   }
+  function netRelease(outcome) {
+    NET.active = Math.max(0, NET.active - 1);
+    if (outcome === 'throttled') {
+      NET.throttled++; NET.ok = 0;
+      // Muchos rechazos seguidos sin ninguna respuesta buena: la descarga en segundo plano está bloqueada.
+      if (++NET.streak >= 6) NET.blocked = true;
+      // Disminución multiplicativa + pausa breve (una sola vez por ráfaga de rechazos).
+      if (Date.now() > NET.coolUntil) {
+        NET.conc = Math.max(1, Math.floor(NET.conc / 2));
+        NET.gap = Math.min(3000, NET.gap * 2 + 150);
+        NET.coolUntil = Date.now() + 3000 + Math.random() * 2000;
+        if (Date.now() - NET.lastToast > 15000) { NET.lastToast = Date.now(); ui.toast(`urbania pidió ir más despacio: bajando a ${NET.conc} ${NET.conc === 1 ? 'solicitud' : 'solicitudes'} a la vez.`, 'warn'); }
+      }
+    } else if (outcome === 'ok') {
+      NET.streak = 0;
+      // Aumento aditivo tras una racha de respuestas correctas.
+      if (++NET.ok >= 12) { NET.ok = 0; if (NET.conc < NET.max) NET.conc++; NET.gap = Math.max(NET.minGap, Math.round(NET.gap * 0.8)); }
+    }
+  }
+  /** Descarga una página con reintentos; los rechazos por exceso de velocidad no gastan intentos rápidamente. */
+  async function fetchDoc(url, tries = 4) {
+    for (let i = 1; ; i++) {
+      if (NET.blocked) throw Object.assign(new Error('descarga bloqueada por urbania'), { blocked: true });
+      await netAcquire();
+      let outcome = 'error';
+      try {
+        const res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'text/html' } });
+        if (res.status === 404) { outcome = 'ok'; throw Object.assign(new Error('HTTP 404'), { fatal: true }); }
+        if (res.status === 429 || res.status === 403 || res.status === 503) { outcome = 'throttled'; throw new Error(`HTTP ${res.status}`); }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const html = await res.text();
+        if (/<title>\s*(Just a moment|Attention Required)/i.test(html)) { outcome = 'throttled'; throw new Error('verificación de Cloudflare'); }
+        outcome = 'ok'; NET.pages++;
+        return { doc: new DOMParser().parseFromString(html, 'text/html'), html, finalUrl: res.url };
+      } catch (e) {
+        if (e.fatal || e.aborted || abortFlag) throw e;
+        if (i >= tries + (outcome === 'throttled' ? 2 : 0)) throw e;
+        if (outcome !== 'throttled') await sleep(800 * i);
+      } finally { netRelease(outcome); }
+    }
+  }
+  /** Ejecuta tareas con un máximo de N en curso (el motor de red limita además las solicitudes). */
+  async function pool(items, n, fn) {
+    let i = 0;
+    const worker = async () => { while (i < items.length && !abortFlag) { const it = items[i++]; await fn(it); } };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+  }
+  const throttle = (fn, ms) => { let t = 0; return (...a) => { const now = Date.now(); if (now - t >= ms) { t = now; fn(...a); } }; };
+  const refreshSoon = throttle(() => ui.refresh(), 1500);
 
   let abortFlag = false;
   let busy = false;
@@ -700,9 +756,10 @@
     const seen = new Set();
     let added = 0;
     const isHere = firstPageUrl(location.href) === base && !PAGE_RE.test(location.href);
-    ui.progress(`${opts.label ? opts.label + ' · ' : ''}Leyendo la página 1…`, 0);
+    if (!opts.quiet) ui.progress(`${opts.label ? opts.label + ' · ' : ''}Leyendo la página 1…`, 0);
     // Lo que ya está a la vista también cuenta (por si la página 1 tarda o falla).
     if (!opts.hint && firstPageUrl(location.href) === base) { const here = scrapeDocument(document, location.href).listings; here.forEach((l) => seen.add(l.id)); added += upsert(here).added; }
+    if (!opts.keepNet) netReset();
     let doc1 = isHere ? document : null;
     if (!doc1) {
       try { doc1 = (await fetchDoc(base, 5)).doc; }
@@ -725,69 +782,86 @@
     const templates = pageTemplates(doc1, base).concat(isHere ? [] : pageTemplates(document, base)).filter((t, i, arr) => arr.indexOf(t) === i);
     let tpl = opts.template || templates[0];
     const label = opts.label ? `${opts.label} · ` : '';
-    let done = 1, page = 1;
+    let done = 1;
     const failed = [];
-    const report = (n) => {
+    const report = throttle(() => {
+      if (opts.quiet) return;
       const avg = (Date.now() - t0) / Math.max(1, done);
-      const eta = Number.isFinite(lastPage) ? ` · tiempo restante: ${fmtDur(avg * (lastPage - done))}` : '';
-      ui.refresh();
-      ui.progress(`${label}Página ${n}${Number.isFinite(lastPage) ? ' de ' + lastPage : ''} · ${fmt(seen.size)}${total ? ' de ' + fmt(total) : ''} avisos${eta}`, Number.isFinite(lastPage) ? done / lastPage : 0.5);
-    };
-    report(1);
+      const eta = Number.isFinite(lastPage) && done > 2 ? ` · tiempo restante: ${fmtDur(avg * (lastPage - done))}` : '';
+      refreshSoon();
+      ui.progress(`${label}${done}${Number.isFinite(lastPage) ? ' de ' + lastPage : ''} páginas · ${fmt(seen.size)}${total ? ' de ' + fmt(total) : ''} avisos · ${NET.conc} a la vez${eta}`, Number.isFinite(lastPage) ? done / lastPage : 0.5);
+    }, 400);
+    report();
 
     const grab = async (n, tries) => {
       const url = pageUrl(tpl, n);
       const res = await fetchDoc(url, tries);
       return { url, listings: scrapeDocument(res.doc, url, hint).listings };
     };
-    let stale = 0, blocked = false, consecutiveFail = 0;
-    for (let n = 2; n <= lastPage && !abortFlag; n++) {
-      if (total && seen.size >= total) break;
-      await sleep(jitter(cfg.delayMs));
-      let r;
-      try { r = await grab(n, 4); }
-      catch (e) {
-        if (e.fatal) break; // 404: el sitio no muestra más páginas (tope); la división por tipo completa el resto
-        failed.push(n);
-        if (++consecutiveFail >= 3) { blocked = true; break; }
-        await sleep(Math.max(8000, cfg.delayMs * 5));
-        continue;
+    const take = (listings) => {
+      let fresh = 0;
+      for (const l of listings) if (!seen.has(l.id)) { seen.add(l.id); fresh++; }
+      added += upsert(listings).added; done++;
+      if (opts.onPage) opts.onPage();
+      report();
+      return fresh;
+    };
+    let blocked = false, cut = Infinity;
+    // Página 2 primero: confirma la plantilla de paginación antes de pedir el resto en paralelo.
+    if (lastPage >= 2 && !abortFlag) {
+      let r2 = null;
+      for (const cand of [tpl, ...templates.filter((t) => t !== tpl)]) {
+        tpl = cand;
+        try {
+          const r = await grab(2, 3);
+          if (!r.listings.length) continue;
+          if (r.listings.some((l) => !seen.has(l.id))) { r2 = r; break; }
+        } catch (e) { if (e.aborted) break; if (!e.fatal && cand === templates[templates.length - 1]) failed.push(2); }
       }
-      consecutiveFail = 0;
-      let fresh = r.listings.filter((l) => !seen.has(l.id));
-      // Página 2 repetida → la plantilla no es la buena: probar las alternativas.
-      if (n === 2 && r.listings.length && !fresh.length) {
-        for (const alt of templates.filter((t) => t !== tpl)) {
-          const prev = tpl; tpl = alt;
-          try { const r2 = await grab(2, 2); const f2 = r2.listings.filter((l) => !seen.has(l.id)); if (f2.length) { r = r2; fresh = f2; break; } } catch { /* siguiente */ }
-          tpl = prev;
+      if (r2) take(r2.listings); else if (!failed.length) cut = 2;
+    }
+    if (Number.isFinite(lastPage)) {
+      // Total conocido: todas las páginas restantes en paralelo.
+      const pages = []; for (let n = 3; n <= lastPage && n < cut; n++) pages.push(n);
+      await pool(pages, Math.max(4, NET.max), async (n) => {
+        if (n >= cut || abortFlag) return;
+        try {
+          const r = await grab(n, 3);
+          if (!r.listings.length) { failed.push(n); return; }
+          take(r.listings);
+        } catch (e) {
+          if (e.fatal) { cut = Math.min(cut, n); return; } // 404: el sitio no muestra más páginas
+          if (!e.aborted) failed.push(n);
         }
+      });
+    } else if (cut > 2) {
+      // Sin total: por tandas hasta una tanda sin avisos nuevos.
+      for (let n = 3; n <= pageLimit() && !abortFlag;) {
+        const batch = []; for (let k = 0; k < Math.max(2, NET.conc); k++, n++) batch.push(n);
+        let fresh = 0, end = false;
+        await Promise.all(batch.map(async (m) => {
+          try { const r = await grab(m, 3); if (r.listings.length) fresh += take(r.listings); else end = true; }
+          catch (e) { if (e.fatal) end = true; else if (!e.aborted) failed.push(m); }
+        }));
+        if (end || !fresh) break;
       }
-      if (!r.listings.length) { if (estPages && n <= estPages) { failed.push(n); continue; } break; }
-      fresh.forEach((l) => seen.add(l.id));
-      added += upsert(r.listings).added;
-      done++; page = n;
-      if (!fresh.length) { if (++stale >= 3 && !estPages) break; } else stale = 0;
-      GM_setValue(RESUME_KEY, { startUrl: opts.startKey || base, template: tpl, page: n, at: nowISO() });
-      report(n);
     }
-    // Segunda pasada a las páginas que fallaron, con más paciencia.
-    for (const n of failed.splice(0)) {
-      if (abortFlag || blocked) { failed.push(n); continue; }
-      ui.progress(`${label}Reintentando la página ${n}…`, done / (Number.isFinite(lastPage) ? lastPage : done + 1));
-      await sleep(Math.max(6000, cfg.delayMs * 4));
-      try {
-        const r = await grab(n, 5);
-        if (!r.listings.length) { failed.push(n); continue; }
-        r.listings.forEach((l) => seen.add(l.id)); added += upsert(r.listings).added; done++;
-      } catch { failed.push(n); }
+    // Segunda pasada a las páginas que fallaron.
+    const retry = failed.splice(0).filter((n) => n < cut).sort((x, y) => x - y);
+    if (NET.blocked) failed.push(...retry);
+    else if (retry.length && !abortFlag) {
+      if (!opts.quiet) ui.progress(`${label}Reintentando ${retry.length} ${retry.length === 1 ? 'página' : 'páginas'}…`, 0.97);
+      await sleep(2000);
+      await pool(retry, 3, async (n) => {
+        try { const r = await grab(n, 5); if (r.listings.length) take(r.listings); else failed.push(n); }
+        catch (e) { if (!e.fatal && !e.aborted) failed.push(n); }
+      });
     }
-    if (!abortFlag) GM_deleteValue(RESUME_KEY);
-    const dynamic = !blocked && done === 1 && Number.isFinite(lastPage) && lastPage > 1;
-    // Páginas que quedan por leer navegando (si la descarga en segundo plano no funcionó)
+    if (NET.blocked || (Number.isFinite(lastPage) && failed.length >= Math.max(3, (lastPage - 1) * 0.5))) blocked = true;
+    GM_deleteValue(RESUME_KEY);
+    const dynamic = !blocked && done === 1 && Number.isFinite(lastPage) && lastPage > 1 && cut > 2;
     const pending = [];
-    if (blocked || dynamic) { for (let n = 2; n <= lastPage; n++) if (n > page || failed.includes(n)) pending.push(n); }
-    else pending.push(...failed);
+    if (dynamic) { for (let n = 2; n <= lastPage; n++) pending.push(n); } else pending.push(...failed.sort((x, y) => x - y));
     logRun({ type: 'fetch-all', pages: done, found: seen.size, added, url: base, total });
     return { pages: done, lastPage: Number.isFinite(lastPage) ? lastPage : done, found: seen.size, added, total, aborted: abortFlag, dynamic, blocked, pending, template: tpl, base };
   }
@@ -811,43 +885,67 @@
     return r;
   }
 
+  /** Recorre la cola con varias búsquedas a la vez; todas comparten el motor de red. */
   async function captureQueue() {
     const q = GM_getValue(QUEUE_KEY, []);
     let found = 0, added = 0, withData = 0;
     const t0 = Date.now();
+    netReset();
+    const startCount = allListings().length;
+    const show = throttle(() => {
+      const doneN = q.filter((x) => x.done).length;
+      const el = (Date.now() - t0) / 1000;
+      const rate = el > 2 ? NET.pages / el : 0;
+      const leftItems = q.length - doneN;
+      const eta = doneN > 3 ? ` · restan ~${fmtDur(((Date.now() - t0) / doneN) * leftItems)}` : '';
+      refreshSoon();
+      ui.progress(`Búsquedas ${doneN} de ${q.length} · ${fmt(allListings().length - startCount)} avisos nuevos · ${rate ? rate.toFixed(1) + ' páginas/s · ' : ''}${NET.conc} a la vez${eta}`, q.length ? doneN / q.length : 0);
+    }, 500);
+    const PARALLEL_SEARCHES = cfg.speed === 'prudente' ? 1 : cfg.speed === 'normal' ? 2 : 4;
     for (let pass = 1; pass <= 2 && !abortFlag; pass++) {
       if (pass === 2) {
         if (!q.some((x) => !x.done)) break;
-        ui.progress('Pausa de 60 s antes de reintentar las búsquedas incompletas…', 0.99);
-        await sleep(60000);
+        ui.progress('Reintentando las búsquedas incompletas en 10 s…', 0.99);
+        await sleep(10000);
       }
-      for (let idx = 0; idx < q.length && !abortFlag; idx++) {
-        const item = q[idx];
-        if (item.done) continue;
-        const doneN = q.filter((x) => x.done).length;
-        const avg = (Date.now() - t0) / Math.max(1, doneN);
-        const left = q.length - doneN;
-        const label = `${doneN + 1}/${q.length} · ${item.title || 'Búsqueda'}${doneN > 2 ? ` · restan ~${fmtDur(avg * left)}` : ''}`;
-        try {
-          const r = await captureSearch(item.url, { label, startKey: item.url, hint: item.hint });
-          found += r.found; added += r.added; if (r.found) withData++;
-          item.found = r.found; item.total = r.total; item.at = nowISO();
-          // Búsqueda incompleta y divisible: se reparte por tipo de inmueble.
-          if (item.split && item.types && r.total && r.found < r.total * 0.9) {
-            for (const t of item.types) q.push({ ...item, url: item.make.replace('{type}', t), title: `${item.title} · ${t.replace(/-/g, ' ')}`, split: false, types: null, done: false });
+      let next = 0;
+      const worker = async () => {
+        for (;;) {
+          if (abortFlag) return;
+          while (next < q.length && (q[next].done || q[next].taken === pass)) next++;
+          if (next >= q.length) return;
+          const item = q[next++]; item.taken = pass;
+          try {
+            if (NET.blocked) return;
+            const r = await captureSearch(item.url, { startKey: item.url, hint: item.hint, quiet: true, keepNet: true, onPage: show });
+            found += r.found; added += r.added; if (r.found) withData++;
+            item.found = r.found; item.total = r.total; item.at = nowISO();
+            // Búsqueda incompleta y divisible: se reparte por tipo de inmueble (los nuevos ítems entran a la misma cola).
+            if (item.split && item.types && r.total && r.found < r.total * 0.9) {
+              for (const t of item.types) q.push({ ...item, url: item.make.replace('{type}', t), title: `${item.title} · ${t.replace(/-/g, ' ')}`, split: false, types: null, done: false, taken: 0 });
+            }
+            if (!r.aborted && (!r.pending.length || pass === 2)) item.done = true;
+          } catch (e) {
+            if (e.fatal) { item.done = true; item.found = 0; }
+            else if (pass === 2) { item.done = true; item.error = e.message; }
           }
-          if (!r.aborted && (!r.pending.length || pass === 2)) item.done = true;
-        } catch (e) {
-          if (e.fatal) { item.done = true; item.found = 0; }
-          else if (pass === 2) { item.done = true; item.error = e.message; }
+          show();
+          GM_setValue(QUEUE_KEY, q);
         }
-        GM_setValue(QUEUE_KEY, q);
-        flushDB();
-        await sleep(jitter(cfg.delayMs));
+      };
+      await Promise.all(Array.from({ length: PARALLEL_SEARCHES }, worker));
+      flushDB();
+      if (NET.blocked && !abortFlag) {
+        ui.progress('urbania está limitando las descargas: pausa de 30 s y se continúa con 1 solicitud a la vez…', 0.99);
+        await sleep(30000);
+        Object.assign(NET, { blocked: false, streak: 0, conc: 1, gap: 1500, coolUntil: 0 });
       }
     }
+    q.forEach((x) => delete x.taken);
+    GM_setValue(QUEUE_KEY, q);
     const errs = q.filter((x) => x.error).length;
-    ui.toast(`Recorrido completo: ${fmt(allListings().length)} avisos guardados (${fmt(added)} nuevos) en ${withData} búsquedas con resultados${errs ? `; ${errs} no se pudieron leer` : ''}.`, errs ? 'warn' : 'ok');
+    const secs = Math.round((Date.now() - t0) / 1000);
+    ui.toast(`Recorrido completo en ${secs < 90 ? secs + ' s' : fmtDur(secs * 1000)}: ${fmt(allListings().length)} avisos guardados (${fmt(added)} nuevos) en ${withData} búsquedas con resultados${errs ? `; ${errs} no se pudieron leer` : ''}.`, errs ? 'warn' : 'ok');
     return { found, added, aborted: abortFlag };
   }
 
@@ -1060,7 +1158,7 @@
       const nxt = nextPageUrl(document, location.href, st.page + 1);
       if (!nxt || nxt === location.href) return end();
       st.page++; GM_setValue(CRAWL_KEY, st);
-      await sleep(jitter(cfg.delayMs));
+      await sleep(jitter(Math.max(300, cfg.delayMs)));
       flushDB();
     if (GM_getValue(CRAWL_KEY, null)) location.href = nxt;
       return;
@@ -1069,7 +1167,7 @@
     ui.progress(`Leyendo páginas restantes · ${st.done} de ${st.total} · ${fmt(allListings().length)} avisos guardados`, st.done / st.total);
     if (!st.pending.length) return end();
     GM_setValue(CRAWL_KEY, st);
-    await sleep(jitter(cfg.delayMs));
+    await sleep(jitter(Math.max(300, cfg.delayMs)));
     flushDB();
     if (GM_getValue(CRAWL_KEY, null)) location.href = pageUrl(st.template, st.pending[0]);
   }
@@ -1104,22 +1202,23 @@
       saveDB(fresh);
       for (const k of Object.keys(pending)) delete pending[k];
     };
-    for (const l of todo) {
-      if (abortFlag) break;
-      i++;
-      ui.progress(`Fichas ${fmt(i)} de ${fmt(todo.length)} · ${fmt(geo)} con coordenadas · tiempo restante: ${fmtDur(((Date.now() - t0) / i) * (todo.length - i))}`, i / todo.length);
+    netReset();
+    const show = throttle(() => ui.progress(`Fichas ${fmt(i)} de ${fmt(todo.length)} · ${fmt(geo)} con coordenadas · ${NET.conc} a la vez · tiempo restante: ${fmtDur(((Date.now() - t0) / Math.max(1, i)) * (todo.length - i))}`, i / todo.length), 400);
+    await pool(todo, Math.max(4, NET.max), async (l) => {
       try {
         const { doc, html } = await fetchDoc(l.url, 3);
         const d = scrapeDetail(doc, html);
         if (d.lat) geo++;
         pending[l.id] = { ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null && v !== '')), detailError: null };
       } catch (e) {
+        if (e.aborted) return;
         errors++;
         pending[l.id] = { detailScrapedAt: nowISO(), detailError: e.message, detailTries: (l.detailTries || 0) + 1 };
       }
-      if (i % 10 === 0) { flush(); ui.refresh(); }
-      await sleep(jitter(cfg.delayMs));
-    }
+      i++;
+      if (i % 25 === 0) { flush(); refreshSoon(); }
+      show();
+    });
     flush();
     ui.toast(`${fmt(i)} fichas procesadas · ${fmt(geo)} con coordenadas${errors ? ` · ${errors} con error (se reintentarán)` : ''}.`, 'ok');
   }
@@ -1368,7 +1467,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   .cfg .err{display:none;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#fef3f2;color:#b42318;font-size:12px;line-height:1.4}
   .cfg .err.on{display:block}
   .cfg label{display:block;font-size:12px;color:#475467;font-weight:500;margin:8px 0 4px}
-  .cfg input[type=text],.cfg input[type=number]{width:100%;height:34px;padding:0 10px;border:1px solid #d0d5dd;border-radius:8px;font-size:12.5px;color:#101828}
+  .cfg select,.cfg input[type=text],.cfg input[type=number]{width:100%;height:34px;padding:0 10px;border:1px solid #d0d5dd;border-radius:8px;font-size:12.5px;color:#101828}
   .cfg .url{display:flex;gap:6px}.cfg .url input{flex:1}.cfg .url .btn{height:34px;padding:0 10px}
   .cfg .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .cfg .chk{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#344054;font-weight:400;margin-top:10px;line-height:1.35}
@@ -1424,7 +1523,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
         <div class="url"><input type="text" data-c="dashboardUrl" placeholder="https://tu-proyecto.vercel.app"><button class="btn" data-a="test">Probar</button></div>
         <div class="hint" data-k="testResult">Vercel → tu proyecto → Domains.</div>
         <div class="grid2">
-          <div><label>Pausa entre páginas (ms)</label><input type="number" data-c="delayMs" min="300" step="100"></div>
+          <div><label>Velocidad</label><select data-c="speed"><option value="maxima">Máxima (hasta 16 a la vez)</option><option value="rapida">Rápida (hasta 10)</option><option value="normal">Normal (hasta 4)</option><option value="prudente">Prudente (1 por vez)</option></select></div>
           <div><label>Máx. páginas (0 = todas)</label><input type="number" data-c="maxPages" min="0"></div>
         </div>
         <label class="chk"><input type="checkbox" data-c="autoEnrich"><span>Incluir ficha completa de cada aviso (coordenadas, antigüedad, amenities). Más lento.</span></label>
@@ -1455,9 +1554,9 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
     function readCfg() {
       for (const inp of root.querySelectorAll('[data-c]')) {
         const k = inp.getAttribute('data-c');
-        cfg[k] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? Math.max(0, +inp.value || 0) : inp.value.trim().replace(/\/+$/, '');
+        cfg[k] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? Math.max(0, +inp.value || 0) : inp.tagName === 'SELECT' ? inp.value : inp.value.trim().replace(/\/+$/, '');
       }
-      cfg.delayMs = Math.max(300, cfg.delayMs || 1200);
+      cfg.delayMs = DEFAULT_CFG.delayMs;
     }
     function openSettings(error) {
       wrap.classList.add('open');
