@@ -45,7 +45,7 @@ Tablero desplegado: **https://urbaniaprueba.vercel.app**. Para probarlo en local
 
 ## 3. Capturar una provincia completa
 
-Desde cualquier página de urbania.pe (también la de inicio), en **Provincia completa** elige departamento y provincia, marca venta y/o alquiler y pulsa **Capturar … y enviar**.
+Desde cualquier página de urbania.pe (también la de inicio), en **Provincia completa** elige **Lima Metropolitana y Callao** (opción predeterminada, 51 distritos) o cualquier departamento y provincia del Perú, marca venta y/o alquiler y pulsa **Capturar … y enviar**.
 
 - El capturador genera una búsqueda por cada distrito de la provincia (catálogo de ubigeo del INEI incluido) y recorre **todas** sus páginas.
 - Reconoce el formato de las URLs de urbania a partir de enlaces reales del sitio y lo verifica con una búsqueda de prueba.
@@ -53,6 +53,14 @@ Desde cualquier página de urbania.pe (también la de inicio), en **Provincia co
 - Las búsquedas vacías o redirigidas a otra zona se omiten. Las que fallan se reintentan al final.
 - Cada aviso queda con su distrito, provincia, departamento y urbanización, aunque la tarjeta muestre primero la urbanización.
 - Si se detiene, el botón pasa a **Continuar … (N búsquedas pendientes)**.
+
+## Tablero: base de datos y rentabilidad
+
+- **Base de datos consolidada**: todos los avisos capturados en una hoja tipo Excel. Cada encabezado tiene orden y filtro: lista de valores con buscador (como el autofiltro de Excel) para texto, y mínimo/máximo para números. Los filtros activos aparecen como etiquetas que se quitan con un clic. Se puede elegir qué columnas ver, buscar en todas a la vez y alternar entre *Todos los avisos* y *Con filtros del tablero*.
+- **Exportar vista a Excel / CSV**: exporta exactamente lo que se ve (filas filtradas, columnas visibles, mismo orden), con filtros en los encabezados del Excel.
+- **Excel consolidado** (menú Exportar): hoja *Base consolidada* con todos los avisos y todas sus columnas, más *Vista filtrada*, *Rentabilidad*, *Clasificación*, *Tipo x operación*, *Distritos* y *Oportunidades*, todas con autofiltro.
+- **Rentabilidad por alquiler**: rentabilidad bruta anual y años de recuperación por distrito, cruzando la mediana del alquiler por m² con la de venta por m².
+- **Filtro por provincia**: en el selector de distritos, *Solo Lima* / *Solo Callao*.
 
 ## 4. Capturar la búsqueda abierta
 

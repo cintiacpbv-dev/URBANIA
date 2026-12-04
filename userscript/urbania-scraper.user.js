@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urbania Intelligence · Capturador
 // @namespace    https://github.com/cintiacpbv-dev/urbania
-// @version      2.3.0
+// @version      2.4.0
 // @description  Captura todos los avisos de una búsqueda de urbania.pe (precios, áreas, ubicación, anunciante) y los envía clasificados al tablero de Urbania Intelligence.
 // @author       Urbania Intelligence
 // @match        https://urbania.pe/*
@@ -29,7 +29,7 @@
    * 0. CONFIGURACIÓN
    * ========================================================================= */
   // La versión sale de la cabecera (@version), que GitHub Actions incrementa en cada cambio.
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.3.0';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '2.4.0';
   // Fuente de actualizaciones: el archivo en la rama principal de GitHub.
   const UPDATE_URL = 'https://raw.githubusercontent.com/cintiacpbv-dev/urbania/HEAD/userscript/urbania-scraper.user.js';
   const UPDATE_KEY = 'ui_update_v1';
@@ -927,31 +927,39 @@
     return null;
   }
 
+  // Zonas predefinidas: varias provincias en una sola captura.
+  const PRESETS = { '*LIMA_CALLAO': { label: 'Lima Metropolitana y Callao', areas: [['LIMA', 'LIMA'], ['CALLAO', 'CALLAO']] } };
   function provinceSelection() {
-    const dep = cfg.provDep || 'LIMA', prov = cfg.provName || 'LIMA';
+    const dep = cfg.provDep || '*LIMA_CALLAO', prov = cfg.provName || 'LIMA';
     const ops = cfg.provOps || ['venta', 'alquiler'];
-    return { dep, prov, ops };
+    const preset = PRESETS[dep];
+    const areas = preset ? preset.areas : (UBIGEO[dep] && UBIGEO[dep][prov] ? [[dep, prov]] : [['LIMA', 'LIMA']]);
+    const label = preset ? preset.label : pretty(prov);
+    const short = preset ? 'Lima y Callao' : pretty(prov);
+    const districts = areas.reduce((n, [d, p]) => n + UBIGEO[d][p].length, 0);
+    return { dep, prov, ops, areas, label, short, districts };
   }
+  const inAreas = (hint, areas) => hint && areas.some(([d, p]) => hint.dep === d && hint.prov === p);
   function captureProvince() {
-    const { dep, prov, ops } = provinceSelection();
+    const { ops, areas, label, short } = provinceSelection();
     if (!ops.length) return ui.toast('Elige al menos una operación (venta o alquiler).', 'warn');
     const pending = GM_getValue(QUEUE_KEY, []).filter((x) => !x.done);
-    const resumeSame = pending.length && pending.every((x) => x.hint && x.hint.dep === dep && x.hint.prov === prov);
+    const resumeSame = pending.length && pending.every((x) => inAreas(x.hint, areas));
     if (resumeSame) { const win = openDashWindow(); return runExclusive(async () => { await captureQueue(); if (!abortFlag) { if (cfg.autoEnrich) await enrichLoop(); flushDB(); if (!abortFlag) await sendToDashboard(win); } }); }
-    if (pending.length && !confirm(`Hay ${pending.length} búsquedas pendientes en la cola. ¿Reemplazarlas por la provincia de ${pretty(prov)}?`)) return;
+    if (pending.length && !confirm(`Hay ${pending.length} búsquedas pendientes en la cola. ¿Reemplazarlas por ${label}?`)) return;
     const win = openDashWindow();
     runExclusive(async () => {
       abortFlag = false;
-      const f = await resolveFormat(dep, prov);
+      const f = await resolveFormat(areas[0][0], areas[0][1]);
       if (!f) {
         dashMessage('No se pudo reconocer el formato de búsqueda de urbania.');
         ui.toast('No pude reconocer el formato de las búsquedas de urbania. Abre la búsqueda de cualquier distrito (venta de departamentos, por ejemplo) y vuelve a pulsar «Capturar provincia»: el capturador aprende el formato de esa página.', 'warn');
         return;
       }
       const items = [];
-      for (const name of UBIGEO[dep][prov]) for (const op of ops) {
+      for (const [dep, prov] of areas) for (const name of UBIGEO[dep][prov]) for (const op of ops) {
         const hint = { dep, prov, name };
-        const title = `${pretty(name)} · ${op}`;
+        const title = `${pretty(name)}${areas.length > 1 ? ` (${pretty(prov)})` : ''} · ${op}`;
         if (f.generic) {
           const make = buildSearch(f.template, { ...hint, op, type: '{type}' });
           items.push({ url: buildSearch(f.template, { ...hint, op, type: f.generic }), title, hint, make, split: true, types: SPLIT_TYPES, done: false });
@@ -1318,6 +1326,7 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
   .sec span{font-weight:500;color:#667085}
   .provbox{border:1px solid #eaecf0;border-radius:10px;padding:12px;margin-bottom:14px}
   .provbox .sec{margin-top:0}
+  .provbox select[hidden]{display:none}
   .provbox select{width:100%;height:34px;padding:0 8px;border:1px solid #d0d5dd;border-radius:8px;font-size:12.5px;color:#101828;background:#fff}
   .provbox .sel{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .provbox .ops{display:flex;gap:16px;margin:10px 0 4px;font-size:12.5px;color:#344054}
@@ -1514,8 +1523,12 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
     }
     // Selector de provincia
     const depSel = q('[data-k="dep"]'), provSel = q('[data-k="prov"]');
-    depSel.innerHTML = Object.keys(UBIGEO).sort().map((d) => `<option value="${d}">${pretty(d)}</option>`).join('');
+    depSel.innerHTML = Object.entries(PRESETS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('') +
+      '<optgroup label="Departamento">' + Object.keys(UBIGEO).sort().map((d) => `<option value="${d}">${pretty(d)}</option>`).join('') + '</optgroup>';
     const fillProv = () => {
+      const preset = PRESETS[depSel.value];
+      provSel.hidden = !!preset; q('.provbox .sel').style.gridTemplateColumns = preset ? '1fr' : '1fr 1fr';
+      if (preset) { provSel.innerHTML = ''; return; }
       const provs = Object.keys(UBIGEO[depSel.value]).sort();
       provSel.innerHTML = provs.map((p) => `<option value="${p}">${pretty(p)}</option>`).join('');
       if (provs.includes(cfg.provName)) provSel.value = cfg.provName; else provSel.value = provs.includes(depSel.value) ? depSel.value : provs[0];
@@ -1523,20 +1536,19 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0;color:#5d6b82;font-size:13px}.b{heig
     depSel.value = provinceSelection().dep; fillProv();
     const opsSel = () => [...root.querySelectorAll('[data-op]')].filter((x) => x.checked).map((x) => x.getAttribute('data-op'));
     root.querySelectorAll('[data-op]').forEach((x) => { x.checked = provinceSelection().ops.includes(x.getAttribute('data-op')); });
-    const saveProv = () => { cfg.provDep = depSel.value; cfg.provName = provSel.value; cfg.provOps = opsSel(); saveCfg(); refresh(); };
+    const saveProv = () => { cfg.provDep = depSel.value; cfg.provName = provSel.value || cfg.provName; cfg.provOps = opsSel(); saveCfg(); refresh(); };
     depSel.addEventListener('change', () => { fillProv(); saveProv(); });
     provSel.addEventListener('change', saveProv);
     root.querySelectorAll('[data-op]').forEach((x) => x.addEventListener('change', saveProv));
     const baseRefresh = refresh;
     refresh = function () {
       baseRefresh();
-      const { dep, prov, ops } = provinceSelection();
-      const n = UBIGEO[dep][prov].length;
-      set('provCount', `${n} distritos`);
-      set('provHint', `Recorre todas las páginas de los ${n} distritos de ${pretty(prov)}${ops.length ? ` (${ops.join(' y ')})` : ''} y envía todo al tablero. No necesitas abrir ninguna búsqueda.`);
+      const { ops, areas, label, short, districts } = provinceSelection();
+      set('provCount', `${districts} distritos`);
+      set('provHint', `Recorre todas las páginas de los ${districts} distritos de ${label}${ops.length ? ` (${ops.join(' y ')})` : ''} y envía todo al tablero. No necesitas abrir ninguna búsqueda.`);
       const queue = GM_getValue(QUEUE_KEY, []);
-      const left = queue.filter((x) => !x.done && x.hint && x.hint.dep === dep && x.hint.prov === prov).length;
-      set('provLabel', left ? `Continuar ${pretty(prov)} (${left} búsquedas pendientes)` : `Capturar ${pretty(prov)} y enviar`);
+      const left = queue.filter((x) => !x.done && inAreas(x.hint, areas)).length;
+      set('provLabel', left ? `Continuar ${short} (${left} búsquedas pendientes)` : `Capturar ${short} y enviar`);
       q('[data-k="cur"]').classList.toggle('off', !findCards(document).cards.length);
     };
     return { toast, progress, refresh: () => refresh(), setBusy, highlightSend, openSettings, showUpdate };

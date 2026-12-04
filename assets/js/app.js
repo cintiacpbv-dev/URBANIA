@@ -2,9 +2,10 @@
 import { loadDataset, saveDataset, mergeInto, parseImportText } from './store.js';
 import {
   state, price, ppm2, area, maint, stats, comparableMedians, groupKey, findDeals, priceMoves, valuate, topCounts,
-  classify, POSITION, TIERS, FRESHNESS, SIZES, fmtMoney, fmtNum, fmtPct,
+  classify, POSITION, TIERS, FRESHNESS, SIZES, fmtMoney, fmtNum, fmtPct, rentalYield,
 } from './analytics.js';
-import { exportCSV, exportJSON, exportXLSX, exportPNGs, clientSummary, districtSummary } from './exporters.js';
+import { exportCSV, exportJSON, exportXLSX, exportPNGs, exportGridView, clientSummary, districtSummary } from './exporters.js';
+import { createGrid } from './grid.js';
 import * as SB from './supabase.js';
 
 /* ------------------------------------------------------------------ estado */
@@ -15,7 +16,8 @@ let cls = new Map();    // id → clasificación
 const charts = {};
 let map, mapLayer, tileLayer;
 const F = { operation: null, type: '', districts: null, cls: '', pmin: null, pmax: null, amin: null, amax: null, beds: new Set(), text: '' };
-const T = { sort: 'ppm2', dir: 1, page: 0, size: 25 };
+let grid = null;
+const Y = { sort: 'yield', dir: -1 };
 const D = { sort: 'n', dir: -1 };
 const selected = new Set();
 const seenBatches = new Set();
@@ -75,6 +77,18 @@ function render() {
   applyFilters();
 }
 
+/** Clasificación de toda la base: cada operación se compara solo con su propio mercado. */
+let clsAllKey = '', clsAll = new Map();
+function getClsAll() {
+  const key = `${ds.listings.length}|${state.currency}|${state.fx}|${ds.lastLoad ? ds.lastLoad.at : ''}`;
+  if (key !== clsAllKey) {
+    clsAll = new Map();
+    for (const op of new Set(ds.listings.map((l) => l.operation))) for (const [k, v] of classify(ds.listings.filter((l) => l.operation === op))) clsAll.set(k, v);
+    clsAllKey = key;
+  }
+  return clsAll;
+}
+
 /* ------------------------------------------------------------------ filtros */
 function passes(l, skip = {}) {
   if (!skip.op && F.operation !== 'all' && l.operation !== F.operation) return false;
@@ -100,6 +114,10 @@ function buildFilterOptions() {
   const q = $('#fDistrictSearch').value.toLowerCase();
   $('#fDistrictList').innerHTML = dists.filter(([d]) => d.toLowerCase().includes(q)).map(([d, n]) =>
     `<label><input type="checkbox" value="${esc(d)}" ${!F.districts || F.districts.has(d) ? 'checked' : ''}/> ${esc(d)} <small>${fmtNum(n)}</small></label>`).join('');
+  const provs = topCounts(opPool, (l) => l.province, 20);
+  const pd = new Map(); for (const l of opPool) if (l.province && l.district) { if (!pd.has(l.province)) pd.set(l.province, new Set()); pd.get(l.province).add(l.district); }
+  $('#fProvBtns').innerHTML = provs.length > 1 ? `<span>Provincia:</span>${provs.map(([p, n]) => `<button class="link" data-prov="${esc(p)}">Solo ${esc(p)} <small>${fmtNum(n)}</small></button>`).join('')}` : '';
+  $$('#fProvBtns [data-prov]').forEach((b) => (b.onclick = () => { F.districts = new Set(pd.get(b.dataset.prov)); buildFilterOptions(); applyFilters(); }));
   $('#fDistrictBtn').textContent = !F.districts ? 'Todos los distritos' : F.districts.size === 1 ? [...F.districts][0] : `${F.districts.size} distritos`;
   $$('#fBeds button').forEach((b) => b.classList.toggle('on', F.beds.has(b.dataset.v)));
   const groups = [
@@ -113,7 +131,6 @@ function applyFilters() {
   universe = ds.listings.filter((l) => F.operation === 'all' || l.operation === F.operation);
   cls = classify(universe);
   view = universe.filter((l) => passes(l));
-  T.page = 0;
   renderAll();
 }
 
@@ -140,10 +157,11 @@ function renderAll() {
   renderCharts();
   renderMap();
   renderDistrictTable();
+  renderYield();
   renderDeals();
   renderValuatorOptions();
   renderMoves();
-  renderTable();
+  grid.refresh();
 }
 
 function renderLoadNote() {
@@ -175,7 +193,6 @@ function renderKPIs() {
     ['Días publicado (mediana)', days.n ? fmtNum(days.median) : '–', days.n ? `${fmtNum(view.filter((l) => l.postedDays > 90).length)} avisos con más de 90 días` : 'No informado'],
   ];
   $('#kpis').innerHTML = tiles.map(([l, v, s]) => `<div class="kpi"><div class="lbl">${l}</div><div class="val">${v}</div><div class="sub">${s}</div></div>`).join('');
-  $('#tblInfo').textContent = `${fmtNum(view.length)} avisos · ${filtersLabel()}`;
 }
 
 /* ------------------------------------------------------------------ gráficos (base) */
@@ -416,8 +433,8 @@ const dealThr = () => +$('#dealThr').value / 100;
 function renderDeals() {
   const all = findDeals(view, universe, dealThr());
   const deals = all.slice(0, 12);
-  $('#dealsMore').innerHTML = all.length > deals.length ? `<button class="btn" id="seeAllDeals">Ver las ${fmtNum(all.length)} oportunidades en el inventario</button>` : '';
-  if ($('#seeAllDeals')) $('#seeAllDeals').onclick = () => { F.cls = 'position::Oportunidad'; buildFilterOptions(); applyFilters(); T.sort = 'diff'; T.dir = 1; renderTable(); location.hash = '#inventario'; };
+  $('#dealsMore').innerHTML = all.length > deals.length ? `<button class="btn" id="seeAllDeals">Ver las ${fmtNum(all.length)} oportunidades en la base de datos</button>` : '';
+  if ($('#seeAllDeals')) $('#seeAllDeals').onclick = () => { F.cls = 'position::Oportunidad'; buildFilterOptions(); applyFilters(); grid.focus({ base: 'view', sort: 'diff', dir: 1, filters: {} }); location.hash = '#base'; };
   $('#deals').innerHTML = deals.length ? deals.map(({ l, diff, median, n }) => {
     const href = safeUrl(l.url);
     const img = l.images && l.images[0] ? `<div class="img" style="background-image:url('${esc(l.images[0])}')"></div>` : '';
@@ -437,27 +454,30 @@ function renderMoves() {
     moves.slice(0, 200).map((m) => `<tr><td>${safeUrl(m.l.url) ? `<a class="t" href="${esc(m.l.url)}" target="_blank" rel="noopener">${esc(m.l.title)}</a>` : `<span class="t">${esc(m.l.title)}</span>`}</td><td>${esc(m.l.district)}</td><td class="num">${fmtMoney(m.first)}</td><td class="num">${fmtMoney(m.last)}</td><td class="num"><span class="delta ${m.diff < 0 ? 'down' : 'up'}">${fmtPct(m.diff, 1)}</span></td><td class="num">${m.changes}</td><td class="muted">${new Date(m.since).toLocaleDateString('es-PE')}</td></tr>`).join('') + '</tbody>';
 }
 
-function renderTable() {
-  const rows = view.map((l) => { const k = cls.get(l.id) || {}; return { l, k, price: price(l), area: area(l), ppm2: ppm2(l), diff: k.diff, tier: k.tier, title: l.title, district: l.district, bedrooms: l.bedrooms, postedDays: l.postedDays, publisher: l.publisher }; })
-    .sort((a, b) => cmp(a[T.sort], b[T.sort], T.dir));
-  const pages = Math.max(1, Math.ceil(rows.length / T.size));
-  T.page = Math.min(T.page, pages - 1);
-  const slice = rows.slice(T.page * T.size, (T.page + 1) * T.size);
-  const t = $('#tListings');
-  t.innerHTML = `<thead><tr><th></th><th data-sort="title">Aviso</th><th data-sort="district">Distrito</th><th data-sort="price" class="num">Precio</th><th data-sort="area" class="num">Área</th><th data-sort="ppm2" class="num">Precio/m²</th><th data-sort="diff" class="num">Posición vs. mercado</th><th data-sort="tier">Segmento</th><th data-sort="bedrooms" class="num">Dorm.</th><th data-sort="postedDays" class="num">Días</th><th data-sort="publisher">Anunciante</th></tr></thead><tbody>` +
-    slice.map((r) => `<tr>
-      <td><input type="checkbox" data-sel="${esc(r.l.id)}" ${selected.has(r.l.id) ? 'checked' : ''} aria-label="Seleccionar para comparar"></td>
-      <td>${safeUrl(r.l.url) ? `<a class="t" href="${esc(r.l.url)}" target="_blank" rel="noopener" title="${esc(r.l.title)}">${esc(r.l.title || 'Sin título')}</a>` : `<span class="t">${esc(r.l.title || 'Sin título')}</span>`}<span class="s">${esc(cap(r.l.propertyType))}${r.l.address ? ' · ' + esc(r.l.address) : ''}${r.l.history && r.l.history.length > 1 ? ' · precio modificado' : ''}</span></td>
-      <td>${esc(r.district)}</td><td class="num">${fmtMoney(r.price)}</td><td class="num">${r.area ? fmtNum(r.area) + ' m²' : '–'}</td><td class="num">${fmtMoney(r.ppm2)}</td>
-      <td class="num">${posTag(r.k)}</td><td>${esc(r.tier || '–')}</td><td class="num">${fmtNum(r.bedrooms)}</td><td class="num">${fmtNum(r.postedDays)}</td><td class="muted">${esc(r.publisher || '–')}</td></tr>`).join('') + '</tbody>';
-  sortable(t, T, renderTable);
-  t.querySelectorAll('[data-sel]').forEach((c) => (c.onchange = () => {
-    if (c.checked) { if (selected.size >= 4) { c.checked = false; return toast('Puedes comparar hasta 4 avisos'); } selected.add(c.dataset.sel); } else selected.delete(c.dataset.sel);
-    const b = $('#btnCompare'); b.disabled = selected.size < 2; b.lastChild.textContent = `Comparar (${selected.size})`;
-  }));
-  $('#pager').innerHTML = `<span>${fmtNum(rows.length ? T.page * T.size + 1 : 0)}–${fmtNum(Math.min(rows.length, (T.page + 1) * T.size))} de ${fmtNum(rows.length)}</span>
-    <button class="btn sm" data-pg="-1" ${T.page === 0 ? 'disabled' : ''}>Anterior</button><span>Página ${T.page + 1} de ${pages}</span><button class="btn sm" data-pg="1" ${T.page >= pages - 1 ? 'disabled' : ''}>Siguiente</button>`;
-  $$('#pager [data-pg]').forEach((b) => (b.onclick = () => { T.page += +b.dataset.pg; renderTable(); }));
+/* ------------------------------------------------------------------ rentabilidad */
+function renderYield() {
+  // Usa venta y alquiler a la vez (ignora el selector de operación) con el resto de filtros.
+  const pool = ds.listings.filter((l) => passes(l, { op: true, cls: true }));
+  const rows = rentalYield(pool).filter((r) => r.nSale || r.nRent);
+  const ok = rows.filter((r) => r.yield != null);
+  rows.sort((a, b) => cmp(a[Y.sort], b[Y.sort], Y.dir));
+  const maxY = Math.max(0.0001, ...ok.map((r) => r.yield));
+  const med = stats(ok.map((r) => r.yield)).median;
+  const best = [...ok].sort((a, b) => b.yield - a.yield).slice(0, 3);
+  const cur = state.currency;
+  $('#yieldTop').innerHTML = ok.length ? [
+    ['Rentabilidad bruta mediana', `${(med * 100).toFixed(1)} %`, `${ok.length} ${ok.length === 1 ? 'distrito' : 'distritos'} con datos de venta y alquiler`],
+    ['Recuperación de la inversión', `${(1 / med).toFixed(1)} años`, 'Mediana entre distritos, antes de gastos e impuestos'],
+    ['Mayor rentabilidad', best.map((r) => esc(r.key)).join(' · '), best.map((r) => `${(r.yield * 100).toFixed(1)} %`).join(' · ')],
+  ].map(([l, v, s]) => `<div class="kpi"><div class="lbl">${l}</div><div class="val">${v}</div><div class="sub">${s}</div></div>`).join('')
+    : '<div class="card empty-msg">Se necesitan al menos 5 avisos de venta y 5 de alquiler con área en un mismo distrito. Captura ambas operaciones para ver la rentabilidad.</div>';
+  const t = $('#tYield');
+  t.innerHTML = `<thead><tr><th data-sort="key">Distrito</th><th data-sort="saleM2" class="num">Venta ${cur}/m²</th><th data-sort="rentM2" class="num">Alquiler ${cur}/m²/mes</th><th data-sort="yield" class="num">Rentabilidad bruta anual</th><th data-sort="years" class="num">Años para recuperar</th><th data-sort="nSale" class="num">Avisos venta</th><th data-sort="nRent" class="num">Avisos alquiler</th></tr></thead><tbody>` +
+    rows.map((r) => `<tr><td><button class="cell-btn" data-district="${esc(r.key)}">${esc(r.key)}</button></td><td class="num">${fmtMoney(r.saleM2)}</td><td class="num">${r.rentM2 == null ? '–' : `${cur === 'USD' ? 'US$' : 'S/'} ${fmtNum(r.rentM2, 1)}`}</td>
+      <td class="num heat">${r.yield == null ? '<span class="muted">Datos insuficientes</span>' : `<i style="width:${Math.round(r.yield / maxY * 60)}%"></i><span>${(r.yield * 100).toFixed(1)} %</span>`}</td>
+      <td class="num">${r.years == null ? '–' : r.years.toFixed(1)}</td><td class="num">${fmtNum(r.nSale)}</td><td class="num">${fmtNum(r.nRent)}</td></tr>`).join('') + '</tbody>';
+  sortable(t, Y, renderYield);
+  t.querySelectorAll('[data-district]').forEach((b) => (b.onclick = () => { F.districts = new Set([b.dataset.district]); buildFilterOptions(); applyFilters(); location.hash = '#resumen'; }));
 }
 
 function openCompare() {
@@ -571,7 +591,7 @@ async function doExport(kind) {
   try {
     if (kind === 'csv') exportCSV(view, cls);
     else if (kind === 'json') exportJSON(ds, view);
-    else if (kind === 'xlsx') { toast('Generando Excel…'); await exportXLSX(view, universe, dealThr(), cls); }
+    else if (kind === 'xlsx') { toast('Generando Excel consolidado…'); await exportXLSX(view, universe, dealThr(), cls, ds.listings, getClsAll()); }
     else if (kind === 'pdf') return setTimeout(() => window.print(), 200);
     else if (kind === 'png') exportPNGs(charts);
     else if (kind === 'summary') { await navigator.clipboard.writeText(clientSummary(view, universe, dealThr(), filtersLabel())); return toast('Resumen copiado al portapapeles'); }
@@ -614,7 +634,7 @@ async function sbPull() {
 }
 
 /* ------------------------------------------------------------------ navegación */
-const TITLES = { resumen: 'Resumen del mercado', clasificacion: 'Clasificación del inventario', mercado: 'Mercado', mapa: 'Mapa de precios', distritos: 'Distritos', oportunidades: 'Oportunidades', valuacion: 'Valuación', movimientos: 'Movimientos de precio', inventario: 'Inventario' };
+const TITLES = { resumen: 'Resumen del mercado', clasificacion: 'Clasificación del inventario', mercado: 'Mercado', mapa: 'Mapa de precios', distritos: 'Distritos', oportunidades: 'Oportunidades', valuacion: 'Valuación', movimientos: 'Movimientos de precio', rentabilidad: 'Rentabilidad por alquiler', base: 'Base de datos consolidada' };
 function scrollSpy() {
   const obs = new IntersectionObserver((entries) => {
     const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
@@ -654,6 +674,19 @@ function bindUI() {
   $('#dealThr').oninput = debounce(() => { $('#dealThrV').textContent = $('#dealThr').value + ' %'; renderDeals(); renderKPIs(); renderCharts(); }, 120);
   $('#valForm').onsubmit = runValuation;
   $('#btnCompare').onclick = openCompare;
+  grid = createGrid($('#grid'), {
+    getRows: (base) => ({ all: ds.listings, view, cls: base === 'view' ? cls : getClsAll() }),
+    selected,
+    onSelect: (id, on) => {
+      if (on) { if (selected.size >= 4) { toast('Puedes comparar hasta 4 avisos'); return false; } selected.add(id); } else selected.delete(id);
+      const b = $('#btnCompare'); b.disabled = selected.size < 2; b.lastChild.textContent = `Comparar (${selected.size})`;
+      return true;
+    },
+    onExport: async (kind, cols, shown) => {
+      try { toast(kind === 'xlsx' ? 'Generando Excel…' : 'Generando CSV…'); await exportGridView(kind, cols, shown, filtersLabel()); toast('Exportación lista'); }
+      catch (e) { toast('No se pudo exportar: ' + e.message, 5000); }
+    },
+  });
 
   const openImport = () => $('#dlgImport').showModal();
   $('#btnImport').onclick = openImport; $('#btnImport2').onclick = openImport;

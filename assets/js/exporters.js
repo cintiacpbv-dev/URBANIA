@@ -1,5 +1,5 @@
 // Exportaciones: Excel multi-hoja, CSV, JSON, PDF (impresión), PNG de gráficos y resumen para WhatsApp.
-import { state, price, ppm2, area, maint, stats, fmtMoney, fmtNum, fmtPct, findDeals, classify } from './analytics.js';
+import { state, price, ppm2, area, maint, stats, fmtMoney, fmtNum, fmtPct, findDeals, classify, rentalYield } from './analytics.js';
 
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
@@ -86,19 +86,42 @@ export function districtSummary(listings) {
   }).sort((a, b) => b.n - a.n);
 }
 
-export async function exportXLSX(listings, universe, thr, cls = classify(universe)) {
-  await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+const XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+/** Hoja con autofiltro en cada encabezado (las flechas de filtro de Excel) y anchos de columna. */
+function sheet(XLSX, rows, widths) {
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Nota: 'Sin datos' }]);
+  if (rows.length && ws['!ref']) ws['!autofilter'] = { ref: ws['!ref'] };
+  const keys = Object.keys(rows[0] || { Nota: '' });
+  ws['!cols'] = keys.map((k, i) => ({ wch: (widths && widths[i]) || Math.min(48, Math.max(10, k.length + 2, ...rows.slice(0, 200).map((r) => String(r[k] ?? '').length + 1))) }));
+  return ws;
+}
+
+/** Exporta la vista de la base de datos (columnas visibles, filas filtradas y en el orden mostrado). */
+export async function exportGridView(kind, cols, shown, label) {
+  const rows = shown.map((r) => Object.fromEntries(cols.map((c) => [c.label, r.v[c.key] ?? null]).concat([['URL', r.l.url || null]])));
+  if (kind === 'csv') return download(`urbania-base-${stamp()}.csv`, csv(rows), 'text/csv;charset=utf-8');
+  await loadScript(XLSX_SRC);
+  const XLSX = window.XLSX;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet(XLSX, rows), 'Base filtrada');
+  XLSX.utils.book_append_sheet(wb, sheet(XLSX, [{ Campo: 'Generado', Valor: new Date().toLocaleString('es-PE') }, { Campo: 'Avisos', Valor: rows.length }, { Campo: 'Filtros', Valor: label || 'Sin filtros' }, { Campo: 'Moneda / T.C.', Valor: `${state.currency} · ${state.fx}` }], [16, 80]), 'Info');
+  XLSX.writeFile(wb, `urbania-base-${stamp()}.xlsx`);
+}
+
+/**
+ * Excel consolidado: toda la base capturada (todas las operaciones) más hojas de análisis
+ * sobre la vista filtrada. Todas las hojas llevan autofiltro en los encabezados.
+ */
+export async function exportXLSX(listings, universe, thr, cls = classify(universe), all = listings, clsAll = cls) {
+  await loadScript(XLSX_SRC);
   const XLSX = window.XLSX;
   const c = state.currency;
   const wb = XLSX.utils.book_new();
-  const add = (name, rows, widths) => {
-    const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Nota: 'Sin datos' }]);
-    if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
-    XLSX.utils.book_append_sheet(wb, ws, name);
-  };
+  const add = (name, rows, widths) => XLSX.utils.book_append_sheet(wb, sheet(XLSX, rows, widths), name);
   const ppAll = stats(listings.map(ppm2)), prAll = stats(listings.map(price));
   add('Resumen', [
-    { Métrica: 'Avisos analizados', Valor: listings.length },
+    { Métrica: 'Avisos en la base consolidada', Valor: all.length },
+    { Métrica: 'Avisos en la vista analizada', Valor: listings.length },
     { Métrica: `Precio mediano (${c})`, Valor: round(prAll.median) },
     { Métrica: `Precio/m² mediano (${c})`, Valor: round(ppAll.median) },
     { Métrica: `Precio/m² P25 (${c})`, Valor: round(ppAll.p25) },
@@ -107,7 +130,17 @@ export async function exportXLSX(listings, universe, thr, cls = classify(univers
     { Métrica: 'Tipo de cambio usado (PEN/USD)', Valor: state.fx },
     { Métrica: 'Generado', Valor: new Date().toLocaleString('es-PE') },
   ], [36, 18]);
-  add('Inventario', rowsFor(listings, cls), [12, 10, 14, 40, 18, 12, 12, 24, 10, 30, 14, 8, 14, 10, 10, 10, 14, 8, 8, 8, 10, 14, 24, 10, 8, 10, 10, 22, 22, 10, 18, 12, 14, 12, 18, 50]);
+  add('Base consolidada', rowsFor(all, clsAll));
+  if (listings.length !== all.length) add('Vista filtrada', rowsFor(listings, cls));
+  const yRows = (arr, level) => arr.map((y) => ({
+    Nivel: level, Grupo: y.key, [`Venta ${c}/m² (mediana)`]: round(y.saleM2), 'Avisos venta': y.nSale,
+    [`Alquiler ${c}/m²/mes (mediana)`]: y.rentM2 == null ? null : +y.rentM2.toFixed(2), 'Avisos alquiler': y.nRent,
+    'Rentabilidad bruta anual %': y.yield == null ? null : +(y.yield * 100).toFixed(2), 'Años para recuperar': y.years == null ? null : +y.years.toFixed(1),
+  }));
+  add('Rentabilidad', [
+    ...yRows(rentalYield(all), 'Distrito'),
+    ...yRows(rentalYield(all, (l) => (l.district && l.propertyType ? `${l.district} · ${l.propertyType}` : null)), 'Distrito y tipo'),
+  ]);
   // Hoja de clasificación: conteos por cada dimensión
   const dims = [['Posición vs. mercado', 'position'], ['Segmento de precio', 'tier'], ['Tamaño', 'size'], ['Antigüedad del aviso', 'freshness'], ['Dormitorios', 'beds']];
   const classRows = [];

@@ -172,3 +172,26 @@ export function classify(universe) {
   }
   return out;
 }
+
+/**
+ * Rentabilidad bruta por alquiler: (precio/m² de alquiler mensual × 12) / precio/m² de venta,
+ * con medianas del mismo grupo (distrito, o distrito + tipo). Solo grupos con suficientes avisos.
+ */
+export function rentalYield(listings, keyFn = (l) => l.district, minN = 5) {
+  const g = new Map();
+  for (const l of listings) {
+    const k = keyFn(l); if (!k) continue;
+    const v = ppm2(l); if (v == null) continue;
+    if (!g.has(k)) g.set(k, { sale: [], rent: [] });
+    if (l.operation === 'venta') g.get(k).sale.push(v);
+    else if (l.operation === 'alquiler') g.get(k).rent.push(v);
+  }
+  const out = [];
+  for (const [key, { sale, rent }] of g) {
+    const s = stats(sale), r = stats(rent);
+    const ok = s.n >= minN && r.n >= minN && s.median > 0;
+    const y = ok ? (r.median * 12) / s.median : null;
+    out.push({ key, saleM2: s.median, rentM2: r.median, nSale: s.n, nRent: r.n, yield: y, years: y ? 1 / y : null });
+  }
+  return out.sort((a, b) => (b.yield ?? -1) - (a.yield ?? -1));
+}

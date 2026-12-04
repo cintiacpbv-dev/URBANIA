@@ -41,6 +41,7 @@
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
       <symbol id="i-scale" viewBox="0 0 24 24"><path d="M12 3v18M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7ZM19 7l-3 7a3 3 0 0 0 6 0l-3-7ZM8 21h8"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+      <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2"/></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
     </defs>
   </svg>
@@ -55,10 +56,11 @@
         <a href="#mercado"><svg class="ic"><use href="#i-chart"/></svg>Mercado</a>
         <a href="#mapa"><svg class="ic"><use href="#i-map"/></svg>Mapa</a>
         <a href="#distritos"><svg class="ic"><use href="#i-list"/></svg>Distritos</a>
+        <a href="#rentabilidad"><svg class="ic"><use href="#i-coin"/></svg>Rentabilidad</a>
         <a href="#oportunidades"><svg class="ic"><use href="#i-target"/></svg>Oportunidades</a>
         <a href="#valuacion"><svg class="ic"><use href="#i-calc"/></svg>Valuación</a>
         <a href="#movimientos"><svg class="ic"><use href="#i-trend"/></svg>Movimientos</a>
-        <a href="#inventario"><svg class="ic"><use href="#i-table"/></svg>Inventario</a>
+        <a href="#base"><svg class="ic"><use href="#i-table"/></svg>Base de datos</a>
       </nav>
       <div class="side-foot">
         <div class="storage">
@@ -80,7 +82,7 @@
             <button class="btn primary" id="btnExport" aria-haspopup="menu" aria-expanded="false"><svg class="ic"><use href="#i-download"/></svg>Exportar<svg class="ic sm"><use href="#i-chev"/></svg></button>
             <div class="menu" role="menu" id="exportMenu">
               <div class="menu-h">Reportes</div>
-              <button data-x="xlsx" role="menuitem"><svg class="ic"><use href="#i-xls"/></svg><span><b>Excel completo</b><small>Inventario, clasificación, distritos y oportunidades</small></span></button>
+              <button data-x="xlsx" role="menuitem"><svg class="ic"><use href="#i-xls"/></svg><span><b>Excel consolidado</b><small>Toda la base con filtros en cada encabezado, más rentabilidad, distritos y oportunidades</small></span></button>
               <button data-x="pdf" role="menuitem"><svg class="ic"><use href="#i-print"/></svg><span><b>Informe PDF</b><small>Versión imprimible del tablero</small></span></button>
               <button data-x="summary" role="menuitem"><svg class="ic"><use href="#i-copy"/></svg><span><b>Resumen para cliente</b><small>Texto listo para correo o WhatsApp</small></span></button>
               <div class="menu-h">Datos</div>
@@ -105,6 +107,7 @@
           <div class="dd-menu" id="fDistrictMenu">
             <input type="search" id="fDistrictSearch" placeholder="Buscar distrito" />
             <div class="dd-actions"><button class="link" data-dd="all">Seleccionar todos</button><button class="link" data-dd="none">Ninguno</button></div>
+            <div class="dd-prov" id="fProvBtns"></div>
             <div id="fDistrictList" class="dd-list"></div>
           </div>
         </div>
@@ -195,6 +198,13 @@
           <article class="card flush"><div class="table-wrap"><table class="tbl" id="tDistricts"></table></div></article>
         </section>
 
+        <!-- RENTABILIDAD -->
+        <section id="rentabilidad" class="section">
+          <div class="sec-h"><h2>Rentabilidad por alquiler</h2><p id="yieldNote">Rentabilidad bruta anual = alquiler mensual por m² × 12 ÷ precio de venta por m² (medianas del mismo distrito). Respeta los filtros de tipo, distrito, precio, área y dormitorios, y usa venta y alquiler a la vez.</p></div>
+          <div class="yield-top" id="yieldTop"></div>
+          <article class="card flush"><div class="table-wrap"><table class="tbl" id="tYield"></table></div></article>
+        </section>
+
         <!-- OPORTUNIDADES -->
         <section id="oportunidades" class="section">
           <div class="sec-h row">
@@ -226,10 +236,10 @@
           <article class="card flush"><div class="table-wrap capped"><table class="tbl" id="tDrops"></table></div></article>
         </section>
 
-        <!-- INVENTARIO -->
-        <section id="inventario" class="section">
-          <div class="sec-h row"><div><h2>Inventario</h2><p id="tblInfo"></p></div><button class="btn" id="btnCompare" disabled><svg class="ic"><use href="#i-scale"/></svg>Comparar (0)</button></div>
-          <article class="card flush"><div class="table-wrap"><table class="tbl" id="tListings"></table></div><div class="pager" id="pager"></div></article>
+        <!-- BASE DE DATOS -->
+        <section id="base" class="section">
+          <div class="sec-h row"><div><h2>Base de datos consolidada</h2><p id="tblInfo">Todos los avisos capturados en una hoja: filtra y ordena desde cada encabezado, elige columnas y exporta la vista a Excel.</p></div><button class="btn" id="btnCompare" disabled><svg class="ic"><use href="#i-scale"/></svg>Comparar (0)</button></div>
+          <article class="card flush" id="grid"></article>
         </section>
 
         <footer class="foot">Fuente: avisos publicados en urbania.pe, capturados por el usuario. Los precios corresponden a valores de oferta.</footer>
