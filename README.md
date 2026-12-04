@@ -47,6 +47,7 @@ Tablero desplegado: **https://urbaniaprueba.vercel.app**. Para probarlo en local
 
 Desde cualquier página de urbania.pe (también la de inicio), en **Provincia completa** elige **Lima Metropolitana y Callao** (opción predeterminada, 51 distritos) o cualquier departamento y provincia del Perú, marca venta y/o alquiler y pulsa **Capturar … y enviar**.
 
+- Con el selector de distritos puedes capturar **todos**, **uno solo** o **los que marques** (con buscador; «Todos» / «Ninguno»). Capturar solo lo que necesitas es mucho más rápido.
 - El capturador genera una búsqueda por cada distrito de la provincia (catálogo de ubigeo del INEI incluido) y recorre **todas** sus páginas.
 - Reconoce el formato de las URLs de urbania a partir de enlaces reales del sitio y lo verifica con una búsqueda de prueba.
 - Si una búsqueda no deja ver todos sus resultados, la divide sola por tipo de inmueble.
